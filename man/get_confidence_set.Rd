@@ -42,6 +42,9 @@ should be included in the outcome model.}
 \item{center_weights_for_outcome_goal}{A numeric vector. Specifies the
 weights that will be used for calculating recommended interventions that
 satisfy the outcome goal for an (weighted) average center.
+There is one weight per center the fitted model has, in the order of its
+center levels (\code{fitted_model$xlevels$center}), so the first weight is
+for the reference center.
 The weights need to sum up to 1, and must all be non-negative and finite.
 A weight of 0 is allowed and excludes that center from the average. Only
 used, and only checked, when include_center_effects is TRUE. A vector whose
@@ -120,9 +123,10 @@ center_characteristics.}
 \item{confidence_set_alpha}{A numeric value. The type I error considered in
 the confidence set calculations.}
 
-\item{cluster_id}{A list or NULL. Specifies the columns of data that will be
-used as clustering effects when the "outcome_type" is continuous, with one
-entry per fitted row.}
+\item{cluster_id}{A list of one or two vectors, a single vector, or NULL.
+Specifies the columns of data that will be used as clustering effects when
+the "outcome_type" is continuous, with one entry per fitted row. [lago_optimization()] leaves it NULL, since its fixed
+center and time effects already model the centers and periods.}
 
 \item{cost_list_of_vectors}{A list of numeric vectors. The cost vectors
 used in the LAGO optimization.}
@@ -150,7 +154,11 @@ List(
     lago_optimization() now warns when it does, so it is flagged rather than
     silent, and the interval is still reported as computed for the same
     reason as before. Not confined for a continuous outcome either, whose
-    range is not knowable here. NULL when that interval is not computable>,
+    range is not knowable here. The exception, for both outcome types, is
+    the weighted average center on the logit link, whose estimate is the
+    weighted mean of the centers' probabilities: its interval is the delta
+    method interval of that mean and is confined to [0, 1]. NULL when that
+    interval is not computable>,
   cs = <data.frame of the grid interventions whose confidence interval
     covers the outcome goal, with their interval bounds and cost. rec_int is
     never one of its rows, and need not be a grid intervention at all.

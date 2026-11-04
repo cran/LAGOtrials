@@ -11,12 +11,17 @@
 
 # --- small formatting helpers -------------------------------------------------
 # Rounding kept consistent with print.lago / summary.lago:
-#   - recommendation values, estimated outcome: round(., 4)
+#   - recommendation values, estimated outcome: .lago_fmt_value()
 #   - recommended cost: signif(., 5)
 #   - confidence-set cost IQR: round(., 2)
 #   - p-values: signif(., 4)
 
-.lago_fmt_value <- function(v) round(v, 4)
+# 4 decimals, or 4 significant digits for values closer to 0 than 0.1, as the
+# interval bounds are stored, so a rare outcome keeps its digits. Values closer
+# to 0 than 1e-6 are solver noise and stay at 4 decimals, so they print as 0.
+.lago_fmt_value <- function(v) {
+  ifelse(abs(v) >= 0.1 | abs(v) < 1e-6 | !is.finite(v), round(v, 4), signif(v, 4))
+}
 
 # The recommended cost is produced by the numerical optimizer, whose trailing
 # digits differ across platforms and BLAS builds. At round(., 4) those
@@ -25,14 +30,23 @@
 # reports. Showing 5 significant figures keeps the value stable regardless of
 # the magnitude of the caller's cost units while staying precise enough for a
 # cost. The confidence-set costs are evaluated at exact grid points, so their
-# IQR stays on round(., 2).
+# IQR stays on round(., 2), with 3 significant digits for a cost below 1 so a
+# cost in small units does not show as 0.
 .lago_fmt_cost <- function(v) signif(v, 5)
 
-.lago_fmt_cost_range <- function(v) round(v, 2)
+.lago_fmt_cost_range <- function(v) ifelse(abs(v) >= 1 | v == 0, round(v, 2), signif(v, 3))
 
 .lago_fmt_pval <- function(p, digits = 4) signif(p, digits)
 
 # --- the shared formatter -----------------------------------------------------
+
+# The confidence level of a result, such as "95%", from the confidence_set_alpha
+# it was computed with. 95% for an object that did not record its arguments.
+.lago_confidence_label <- function(x) {
+  alpha <- attr(x, "lago_call_args")$confidence_set_alpha
+  if (!is.numeric(alpha) || length(alpha) != 1 || is.na(alpha)) alpha <- 0.05
+  paste0(format(round(100 * (1 - alpha), 10), digits = 15, scientific = FALSE), "%")
+}
 
 #' Build presentation blocks for a LAGO result
 #'
@@ -188,7 +202,7 @@ lago_blocks <- function(x) {
     rows = paste0("Cost: ", .lago_fmt_cost(x$rec_int_cost))
   )
 
-  # --- outcome (estimated outcome, its 95% CI when available, and the outcome
+  # --- outcome (estimated outcome, its CI when available, and the outcome
   # goal when present). The CI is the interval for the estimated outcome at the
   # recommended intervention, which get_confidence_set() reports in its own
   # rec_int_ci field, carried on the object as est_outcome_ci.
@@ -199,20 +213,23 @@ lago_blocks <- function(x) {
   # not available. The interval no longer depends on the confidence set being
   # non-empty, so with the set requested it is missing only when the interval
   # at the recommended intervention itself could not be computed.
+  level <- .lago_confidence_label(x)
   ci_line <- if (!is.null(x$est_outcome_ci)) {
     paste0(
-      "95% CI for the estimated outcome: ",
+      level, " CI for the estimated outcome: ",
       .lago_fmt_value(x$est_outcome_ci[["lower"]]),
       " - ",
       .lago_fmt_value(x$est_outcome_ci[["upper"]])
     )
   } else if (!is.null(x$confidence_set_size_percentage)) {
     paste0(
-      "95% CI for the estimated outcome: not available (the interval at the ",
+      level, " CI for the estimated outcome: not available (the interval at the ",
       "recommended intervention could not be computed)"
     )
+  } else if (isTRUE(x$shrinking_method_used)) {
+    paste0(level, " CI for the estimated outcome: not available (the goal could not be reached, so the shrinking method was used and no confidence set is computed)")
   } else {
-    "95% CI for the estimated outcome: not available (set include_confidence_set = TRUE)"
+    paste0(level, " CI for the estimated outcome: not available (set include_confidence_set = TRUE)")
   }
   outcome_rows <- c(outcome_rows, ci_line)
   if (!is.null(x$outcome_goal)) {
@@ -243,7 +260,7 @@ lago_blocks <- function(x) {
       cs_rows <- c(
         cs_rows,
         paste0(
-          "95% confidence set size: ",
+          level, " confidence set size: ",
           round(100 * x$confidence_set_size_percentage, 2),
           "% of the grid"
         )
@@ -256,7 +273,7 @@ lago_blocks <- function(x) {
       cs_rows <- c(
         cs_rows,
         paste0(
-          "IQR of the cost within the 95% confidence set: ",
+          "IQR of the cost within the ", level, " confidence set: ",
           .lago_fmt_cost_range(qs[1]),
           " - ",
           .lago_fmt_cost_range(qs[2])

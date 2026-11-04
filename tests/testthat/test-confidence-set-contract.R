@@ -105,9 +105,17 @@ bb_optimize <- function(...) {
 n_grid_points <- function(lower, upper, step) {
   prod(vapply(
     seq_along(lower),
-    function(i) length(seq(lower[i], upper[i], by = step[i])),
+    function(i) length(ref_axis(lower[i], upper[i], step[i])),
     numeric(1)
   ))
+}
+
+# one axis of the confidence set grid: the steps from the lower bound, and the
+# upper bound when the step does not land on it
+ref_axis <- function(lower, upper, step) {
+  axis <- seq(lower, upper, by = step)
+  if (upper - axis[length(axis)] > 1e-8 * max(1, abs(upper))) axis <- c(axis, upper)
+  axis
 }
 
 # The 95% interval for a binary/logit outcome at one prediction row, computed
@@ -524,6 +532,24 @@ ref_two_way_ci_at <- function(data, model, gear, qsec, period = 2) {
           upper = point + qnorm(0.975) * se), 3)
 }
 
+# lago_optimization() does not cluster, so the two-way estimator is asked of
+# get_confidence_set() directly, at the same model and recommendation
+two_way_cs <- function(d, res) {
+  out <- suppressWarnings(get_confidence_set(
+    predictors_data = d[, c("center", "period", "gear", "qsec")],
+    include_center_effects = TRUE,
+    center_weights_for_outcome_goal = as.numeric(levels(d$center) == "c2"),
+    include_time_effects = TRUE, time_effect_optimization_value = 2,
+    intervention_components = c("gear", "qsec"), outcome_data = d$mpg,
+    fitted_model = res$model, link = "identity", outcome_goal = 30,
+    outcome_type = "continuous", intervention_lower_bounds = c(3, 14),
+    intervention_upper_bounds = c(5, 22), confidence_set_grid_step_size = c(1, 2),
+    cost_list_of_vectors = list(c(0, 4), c(4, 6)),
+    cluster_id = list(d$center, d$period), rec_int = res$rec_int
+  ))
+  c(out, list(model = res$model, rec_int = res$rec_int, est_outcome_ci = out$rec_int_ci))
+}
+
 test_that("two-way clustering pairs every row's interval with its OWN coordinates", {
   # The interval matrix was indexed by post-complete.cases() row numbers while
   # the grid was indexed by original ones, so every row after a dropped one
@@ -531,7 +557,7 @@ test_that("two-way clustering pairs every row's interval with its OWN coordinate
   # dropped, which the two-way estimator supplies: it is not positive
   # semi-definite here, so some rows get a NaN standard error.
   d <- two_way_data()
-  res <- two_way_optimize(d)
+  res <- two_way_cs(d, two_way_optimize(d))
 
   # The whole grid's intervals, computed independently at each point's own
   # coordinates. The set is then the points whose interval covers the goal, so
@@ -623,8 +649,8 @@ test_that("predictors_data is matched by column NAME, and an extra column is an 
   # both without a symptom.
   # Fixed center effects only, so the confidence set is reachable through the
   # exported get_confidence_set() with the same arguments regardless of how the
-  # fixed time effects are specified. The variance is still the hand-rolled
-  # clustered one built from predictors_data, which is the code under test.
+  # fixed time effects are specified. The variance is built from
+  # predictors_data, clustered or not, which is the code under test.
   d <- two_way_data()
   d$period <- NULL
   opt <- suppressWarnings(suppressMessages(lago_optimization(
@@ -649,7 +675,7 @@ test_that("predictors_data is matched by column NAME, and an extra column is an 
   )))
   predictors <- c("center", "gear", "qsec")
 
-  call_cs <- function(predictors_data) {
+  call_cs <- function(predictors_data, cluster_id = list(d$center)) {
     suppressWarnings(get_confidence_set(
       predictors_data = predictors_data,
       include_center_effects = TRUE,
@@ -663,7 +689,7 @@ test_that("predictors_data is matched by column NAME, and an extra column is an 
       intervention_lower_bounds = c(3, 14),
       intervention_upper_bounds = c(5, 22),
       confidence_set_grid_step_size = c(1, 2),
-      cluster_id = list(d$center),
+      cluster_id = cluster_id,
       cost_list_of_vectors = list(c(0, 4), c(4, 6)),
       rec_int = opt$rec_int
     ))
@@ -674,9 +700,10 @@ test_that("predictors_data is matched by column NAME, and an extra column is an 
   # the reversed order really is a different order (guards the fixture)
   expect_false(identical(rev(predictors), predictors))
   expect_identical(reversed, in_order)
-  # and it is the same answer lago_optimization() reports, so the column order
-  # confidence_set_processor() happens to pass is not special
-  expect_equal(in_order$cs, opt$cs)
+  # without clusters it is the answer lago_optimization() reports, so the column
+  # order confidence_set_processor() happens to pass is not special
+  unclustered <- call_cs(d[, rev(predictors), drop = FALSE], cluster_id = NULL)
+  expect_equal(unclustered$cs, opt$cs)
 
   # an extra column matches no predictor, so it is refused rather than silently
   # dropped after having widened the variance matrix
@@ -1192,7 +1219,8 @@ test_that("a binary outcome's reported interval is confined to [0, 1]", {
     if (link == "logit") {
       bounds <- pmin(pmax(bounds, 0), 1)
     }
-    round(bounds, 3)
+    # 3 decimals, or 4 significant digits below 0.1
+    ifelse(abs(bounds) >= 0.1, round(bounds, 3), signif(bounds, 4))
   }
 
   for (link in c("logit", "identity")) {
@@ -1589,7 +1617,7 @@ test_that("one-way clustered logit vcov matches an independent recomputation", {
 
   # and the whole reported set carries bounds from the same clustered vcov, at
   # each grid point's own coordinates
-  grid <- expand.grid(x1 = seq(1, 40, by = 10), x2 = seq(1, 5, by = 2))
+  grid <- expand.grid(x1 = ref_axis(1, 40, 10), x2 = ref_axis(1, 5, 2))
   reference <- t(apply(grid, 1, function(r) {
     ref_logit_ci_at(vcov_ref, coef(model), bb_pred_row_z(r[["x1"]], r[["x2"]]))
   }))
@@ -1625,7 +1653,7 @@ test_that("two-way clustered logit vcov matches an independent CGM recomputation
   expect_equal(unname(res$rec_int_ci), unname(ci_ref), tolerance = 1e-6)
 
   # the two-way set and its bounds also come from the CGM vcov, per grid point
-  grid <- expand.grid(x1 = seq(1, 40, by = 10), x2 = seq(1, 5, by = 2))
+  grid <- expand.grid(x1 = ref_axis(1, 40, 10), x2 = ref_axis(1, 5, 2))
   reference <- t(apply(grid, 1, function(r) {
     ref_logit_ci_at(vcov_ref, coef(model), bb_pred_row_z(r[["x1"]], r[["x2"]]))
   }))

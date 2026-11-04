@@ -21,6 +21,7 @@ lago_optimization(
   icc = NULL,
   power_goal_cluster_id = NULL,
   unit_costs = NULL,
+  unit_cost_doses = NULL,
   default_cost_fxn_type = "cubic",
   cost_list_of_vectors = NULL,
   glm_family = "default",
@@ -37,7 +38,7 @@ lago_optimization(
   optimization_grid_search_step_size = NULL,
   confidence_set_grid_step_size = NULL,
   include_confidence_set = TRUE,
-  include_center_effects = FALSE,
+  include_center_effects = NULL,
   center_effects_optimization_values = NULL,
   include_time_effects = FALSE,
   include_interaction_terms = FALSE,
@@ -146,6 +147,15 @@ Default value without user specification: NULL.}
 intervention component.
 Default value without user specification: NULL.}
 
+\item{unit_cost_doses}{A numeric vector or NULL. The dose of each
+intervention component at which its unit cost in `unit_costs` was measured,
+one per unit cost and within the bounds. The cubic cost is then pinned there,
+so the cost per unit at that dose is the unit cost, and the curve does not
+depend on the units of the cost or of the dose. Without it the cubic cost
+only matches each unit cost on average over the bounds, and a warning says
+so. The linear cost is the unit cost at every dose, so it does not use this.
+Default value without user specification: NULL.}
+
 \item{default_cost_fxn_type}{A character string. Specifies the shape of the
 default cost function. Must be either "linear" or "cubic".
 Default value without user specification: "cubic".}
@@ -175,7 +185,8 @@ Must be either "logit" or "identity": those are the links whose inverse the
 estimated outcome and the confidence set are computed with, so they are the
 only ones that can be reported on the outcome scale the goal is stated on.
 Default value without user specification:
-"identity" for continuous outcomes, "logit" for binary outcomes.}
+"logit" for binary outcomes and for the "quasibinomial" family, and
+"identity" otherwise.}
 
 \item{optimization_method}{A character string. Specifies the method used for
 LAGO optimization. Must be either "numerical" or "grid_search".
@@ -196,7 +207,9 @@ outcome model. Continuous confidence covariance uses the actual fitted
 prior weights as relative observation weights, with zero weights excluded
 from covariance contributions and the identity residual degrees of freedom.
 See get_confidence_set() for the covariance formulas and family limits.
-A data column named weights does not replace this argument.}
+A data column named weights does not replace this argument. For center
+level data it is ignored with a warning, since each row is weighted by its
+center_sample_size.}
 
 \item{center_characteristics}{A character vector. The names of the columns in
 the dataset that represent the center characteristics.
@@ -249,7 +262,7 @@ the levels of a factor column once unused levels are dropped (an explicit NA
 level included), and the sorted values otherwise.
 Default value without user specification:
 For each center the model fitted, calculate what percentage its sample size
-(all of its rows, or its center_sample_size for center level data) is of the
+(all of its rows, or the sum of its center_sample_size for center level data) is of the
 total over those centers, and use that percentage as the center's weight. A
 center the model could not fit is left out, with a warning. For center level
 data, a center with no center_sample_size at all is refused instead.}
@@ -278,8 +291,8 @@ ordered factor is converted to an unordered one, so each center gets its own
 effect, and at least two centers need a row the outcome model can use.
 Note, include_center_effects and center_characteristics cannot be used
 together at the same time.
-Default value without user specification: FALSE for individual level data,
-TRUE for center level data.}
+Default value without user specification (NULL): FALSE for individual level
+data, TRUE for center level data.}
 
 \item{center_effects_optimization_values}{A character string. The name of
 the center of interest (one of the values of the 'center' column) that will
@@ -288,7 +301,12 @@ include_center_effects is set to TRUE. If not specified, the LAGO
 optimization will be carried out for a weighted average of the centers the
 model fitted (see center_weights_for_outcome_goal). The
 center must have a row where every model variable and the row's glm weight
-(center_sample_size for center level data) are observed.}
+(center_sample_size for center level data) are observed. To select an
+explicit NA center level (as from \code{addNA()}), pass
+\code{NA_character_}. The string \code{"NA"} selects only a center whose
+label is the text NA. A center labeled with the text NA and an explicit NA
+level cannot be used together, since the model gives both the same
+coefficient name, so rename one of them.}
 
 \item{include_time_effects}{A boolean. Specifies whether the fixed time
 effects should be included in the outcome model. If set to TRUE, please
@@ -309,14 +327,11 @@ interventions from a previous stage of the LAGO optimization. If provided,
 this will be used in the shrinking method (see Section 5.1 of the
 Supplementary material of Nevo et al. (2021) for details).}
 
-\item{shrinkage_threshold}{A numeric value. The threshold for the shrinkage
-method to kick in. This threshold represents the proportion of the distance
-between the estimated outcome without intervention, and the outcome goal. If
-the maximum reachable outcome is less than this value, the shrinkage method
-from Section 5.1 of the Supplementary Materials of Nevo et al. (2021)
-will be applied. If the maximum reachable outcome is greater than this value,
-then the maximum reachable outcome will be used as the outcome goal, and the
-shrinkage method will not be used.
+\item{shrinkage_threshold}{A numeric value between 0 and 1. Not used, and
+kept so that existing calls still run. When the outcome goal is not
+estimated to be reachable within the bounds, the shrinkage method from
+Section 5.1 of the Supplementary Materials of Nevo et al. (2021) is always
+applied, whatever this value is.
 Default value without user specification: 0.25.}
 
 \item{quiet}{A boolean. If TRUE, suppresses the progress messages, the paced
@@ -332,10 +347,13 @@ List(
 recommended interventions,
 associated cost for the interventions,
 estimated outcome mean/probability for the intervention group,
-95\% confidence set percentage,
-95\% confidence set,
+confidence set percentage (at level 1 - confidence_set_alpha),
+confidence set,
 overall intervention test results (test_results), a list with the test
 statistic and p-value; NULL unless a valid 'group' column is supplied.
+shrinking_method_used, TRUE when the outcome goal could not be reached and
+the shrinking method gave the recommendation, in which case no confidence set
+is computed.
 The confidence set fields are only present when include_confidence_set = TRUE.)
 The result also carries its own call arguments in the attribute
 `"lago_call_args"` (not a `$`-accessible field), so it can be passed directly

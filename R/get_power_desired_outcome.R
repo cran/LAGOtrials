@@ -7,7 +7,19 @@ get_power_desired_outcome <- function(
     patients_per_center_in_next_stage,
     outcome_name,
     icc = NULL,
-    power_goal_cluster_id = NULL) {
+    power_goal_cluster_id = NULL,
+    control_rate = NULL,
+    row_sizes = NULL) {
+  # The next-stage control arm gets no intervention, at the same planning values
+  # (center weights, characteristics, period) as the outcome goal. The caller
+  # passes that rate. expit(intercept), the default for direct callers, is the
+  # rate only on the logit link for a model without other terms.
+  if (is.null(control_rate)) {
+    control_rate <- rje::expit(intervention_components_coeff[1])
+  }
+  # patients per row: 1 for individual level data, center_sample_size for
+  # center level data, whose outcome is a proportion
+  if (is.null(row_sizes)) row_sizes <- rep(1, nrow(data))
   # ---------------------------------------------------------------------------
   # Design effects (issue #29). When icc is NULL the design effects are all 1
   # and every variance below reduces bit-for-bit to the independent-binomial
@@ -30,10 +42,10 @@ get_power_desired_outcome <- function(
   # kept, unlike in glm(). A missing outcome would otherwise count toward its
   # arm's size but make the arm's sum NA, which crashes the unconditional path
   # and makes the conditional path silently return 0 (dropping the goal).
-  data <- data[
-    !is.na(data[[outcome_name]]) & !is.na(data$group), ,
-    drop = FALSE
-  ]
+  # a center level row without center_sample_size is dropped, as glm() drops it
+  usable <- !is.na(data[[outcome_name]]) & !is.na(data$group) & !is.na(row_sizes)
+  data <- data[usable, , drop = FALSE]
+  row_sizes <- row_sizes[usable]
   # validate_inputs() checks this too; kept here for direct callers
   for (grp in c("control", "treatment")) {
     if (!any(data$group == grp)) {
@@ -62,14 +74,18 @@ get_power_desired_outcome <- function(
     if (is.null(power_goal_cluster_id)) {
       return(NA_real_)
     }
-    m <- as.numeric(table(arm_data[[power_goal_cluster_id]]))
-    m <- m[m > 0]
+    m <- as.numeric(tapply(arm_data$.lago_row_size, arm_data[[power_goal_cluster_id]], sum))
+    m <- m[!is.na(m) & m > 0]
     if (length(m) < 2) {
       return(NA_real_)
     }
     sum(m^2) / sum(m)
   }
 
+  # the patients and events of each arm, so a center level row counts its
+  # center_sample_size patients rather than one
+  data$.lago_row_size <- row_sizes
+  data$.lago_events <- row_sizes * data[[outcome_name]]
   ctl_stage1_all <- data[data$group == "control", ]
   int_stage1_all <- data[data$group == "treatment", ]
   m1_ctl <- size_biased_cluster_size(ctl_stage1_all)
@@ -99,6 +115,20 @@ get_power_desired_outcome <- function(
   ##################################
   ## unconditional power approach ##
   ##################################
+  # the power goal cannot be met by any outcome, so it is set to the
+  # unreachable 1 and the shrinking method then takes over
+  warn_power_goal_unreachable <- function() {
+    warning(paste0(
+      "The power goal cannot be reached for the given next-stage size: no ",
+      "outcome up to 1 gives the required power",
+      if (!is.null(icc) && any(icc > 0)) " with the design effect implied by 'icc'",
+      ". The power-implied outcome goal is set to 1, and the recommendation is ",
+      "shrunk to the stage-1 intervention, or to 'prev_recommended_interventions' ",
+      "when given. ",
+      "Consider a larger next stage or a lower power goal."
+    ), call. = FALSE)
+  }
+
   if (power_goal_approach == "unconditional") {
     # helper function to get the power difference
     get_power_diff <- function(ncp, alpha, df, power_goal) {
@@ -131,19 +161,23 @@ get_power_desired_outcome <- function(
                              beta0) {
       n0_2 <- j / 2 * n2j
       n1_2 <- j / 2 * n2j
-      n0_1 <- nrow(ctl_data_stage1)
-      n1_1 <- nrow(int_data_stage1)
-      S0_1 <- sum(ctl_data_stage1[[outcome_name]])
-      S1_1 <- sum(int_data_stage1[[outcome_name]])
+      n0_1 <- sum(ctl_data_stage1$.lago_row_size)
+      n1_1 <- sum(int_data_stage1$.lago_row_size)
+      S0_1 <- sum(ctl_data_stage1$.lago_events)
+      S1_1 <- sum(int_data_stage1$.lago_events)
       N0 <- n0_1 + n0_2
       N1 <- n1_1 + n1_2
 
       S1_2 <- n1_2 * expit_part
-      S0_2 <- n0_2 * rje::expit(beta0)
+      S0_2 <- n0_2 * control_rate
 
       p1 <- (S1_1 + S1_2) / N1
       p0 <- (S0_1 + S0_2) / N0
       top <- p1 - p0
+      # the test must find the intervention better, not worse, than control
+      if (!is.finite(top) || top <= 0) {
+        return(-1)
+      }
       # both-stage clustered variance (unconditional, Theorem 1). At icc = 0
       # DE1 = DE2 = 1 and each term collapses to p(1-p)/N.
       bottom_part1 <- p1 * (1 - p1) * (de1_int * n1_1 + de2_int * n1_2) / N1^2
@@ -186,28 +220,16 @@ get_power_desired_outcome <- function(
       # (calculated_ncp - desired_ncp)
       pos_diff_idx <- which(ncp_diffs >= 0)
 
-      if (length(pos_diff_idx) == 0) {
-        # no grid point reaches the required ncp: the power goal is infeasible
-        # at these inputs. When a design effect is in force, say so explicitly
-        # rather than silently returning an unreachable outcome.
-        if (!is.null(icc)) {
-          warning(paste(
-            "The design effect implied by 'icc' makes the power goal",
-            "infeasible for the given next-stage size: no attainable outcome",
-            "reaches the required power. Returning an unreachable outcome",
-            "(1); consider a larger next-stage sample, a lower power goal, or",
-            "reviewing the icc."
-          ))
-        } else {
-          message("No non-negative NCP differences found in grid search.")
-        }
-        return(1)
+      # the grid starts at the planned control rate, and get_ncp_diff() counts
+      # only outcomes above the control arm, so the first point with the power
+      # is the goal, even below the stage-1 control rate
+      found <- grid_for_expit_part[pos_diff_idx][1]
+      if (is.na(found)) {
+        # no attainable outcome reaches the required power
+        warn_power_goal_unreachable()
+        return(structure(1, unreachable = TRUE))
       }
-
-      ctl_percentage <- sum(ctl_data_stage1[[outcome_name]]) / nrow(ctl_data_stage1)
-      pos_grid_for_expit_part <- grid_for_expit_part[pos_diff_idx]
-
-      return((pos_grid_for_expit_part[pos_grid_for_expit_part > ctl_percentage])[1])
+      found
     }
 
     min_ncp_solution <- get_min_req_ncp(
@@ -222,7 +244,7 @@ get_power_desired_outcome <- function(
       patients_per_center_in_next_stage,
       data[data$group == "control", ],
       data[data$group == "treatment", ],
-      lower = rje::expit(intervention_components_coeff[1]),
+      lower = control_rate,
       upper = 1,
       n_points = 1000,
       intervention_components_coeff[1]
@@ -242,10 +264,10 @@ get_power_desired_outcome <- function(
                                          beta0) {
       n0_2 <- j / 2 * n2j
       n1_2 <- j / 2 * n2j
-      n0_1 <- nrow(ctl_data_stage1)
-      n1_1 <- nrow(int_data_stage1)
-      S0_1 <- sum(ctl_data_stage1[[outcome_name]])
-      S1_1 <- sum(int_data_stage1[[outcome_name]])
+      n0_1 <- sum(ctl_data_stage1$.lago_row_size)
+      n1_1 <- sum(int_data_stage1$.lago_row_size)
+      S0_1 <- sum(ctl_data_stage1$.lago_events)
+      S1_1 <- sum(int_data_stage1$.lago_events)
       N0 <- n0_1 + n0_2
       N1 <- n1_1 + n1_2
 
@@ -257,7 +279,7 @@ get_power_desired_outcome <- function(
 
       conditional_power_function <- function(expit_part) {
         S1_2 <- n1_2 * expit_part
-        S0_2 <- n0_2 * expit(beta0)
+        S0_2 <- n0_2 * control_rate
 
         p1 <- (S1_1 + S1_2) / N1
         p0 <- (S0_1 + S0_2) / N0
@@ -268,12 +290,12 @@ get_power_desired_outcome <- function(
         sqrt_part2 <- p0 * (1 - p0) * (de1_ctl * n0_1 + de2_ctl * n0_2) / N0^2
         z_alpha_sqrt_multiply_part <- z_alpha_over_2 * sqrt(sqrt_part1 + sqrt_part2)
 
-        mu_hat_x_2 <- n1_2 * expit_part / N1 - n0_2 * expit(beta0) / N0
+        mu_hat_x_2 <- n1_2 * expit_part / N1 - n0_2 * control_rate / N0
         # stage-2 prediction variance: stage-1 is conditioned on (fixed), so
         # only the stage-2 increment is clustered here. DE2 applied inside the
         # sqrt (guarding against a DE^2 error on this sd-form term).
         sigma_hat_x_2 <- sqrt(
-          de2_ctl * n0_2 * expit(beta0) * (1 - expit(beta0)) / N0^2 +
+          de2_ctl * n0_2 * control_rate * (1 - control_rate) / N0^2 +
             de2_int * n1_2 * expit_part * (1 - expit_part) / N1^2
         )
 
@@ -282,31 +304,23 @@ get_power_desired_outcome <- function(
       }
 
       suppressWarnings({
-        pwr_equation_values <- na.omit(
-          sapply(grid_for_expit_part, conditional_power_function)
-        )
+        pwr_equation_values <- sapply(grid_for_expit_part, conditional_power_function)
       })
 
-      all_possible_expit_part_values <- grid_for_expit_part[pwr_equation_values <= 0]
+      # NA points are skipped in place, so the values stay aligned with the grid
+      all_possible_expit_part_values <- grid_for_expit_part[
+        !is.na(pwr_equation_values) & pwr_equation_values <= 0
+      ]
 
       if (length(all_possible_expit_part_values) > 0) {
         final_expit_value <- all_possible_expit_part_values[1]
       } else {
-        # no attainable outcome satisfies the conditional-power inequality: the
-        # goal is infeasible at these inputs. Pre-icc this returned 0 silently,
-        # which drops the power goal downstream via max(0, outcome_goal). When a
-        # design effect is in force, warn explicitly instead of failing quietly.
-        if (!is.null(icc)) {
-          warning(paste(
-            "The design effect implied by 'icc' makes the power goal",
-            "infeasible for the given next-stage size under the conditional",
-            "approach: no attainable outcome satisfies the required power.",
-            "Returning 0, which does not raise the outcome goal; consider a",
-            "larger next-stage sample, a lower power goal, or reviewing the",
-            "icc."
-          ))
-        }
-        final_expit_value <- 0
+        # no attainable outcome satisfies the conditional power inequality.
+        # Returning 0 would drop the power goal downstream through
+        # max(0, outcome_goal), so the unreachable goal 1 is returned, as in the
+        # unconditional approach.
+        warn_power_goal_unreachable()
+        final_expit_value <- structure(1, unreachable = TRUE)
       }
       return(final_expit_value)
     }
@@ -317,7 +331,7 @@ get_power_desired_outcome <- function(
       data[data$group == "control", ],
       data[data$group == "treatment", ],
       power_goal,
-      lower = rje::expit(intervention_components_coeff[1]),
+      lower = control_rate,
       upper = 1,
       n_points = 1000,
       intervention_components_coeff[1]

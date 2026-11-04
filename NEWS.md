@@ -1,3 +1,129 @@
+# LAGOtrials 1.1.1
+
+* Fixed the shrinking method depending on the outcome's units when the outcome is small, such as a rare binary outcome or a continuous outcome in large units. Its search stopped as soon as the outcome came within an absolute 1e-6 of the goal. It now stops within 1e-6 relative to the goal below 1.
+
+* The default cubic cost now handles wide bounds, such as 0 to 5000, which failed with a singular system. A badly conditioned solve is redone in each component's share of its range. Narrow bounds, such as 1 to 1.00001 or 10 to 10.0001, could give a cost curve whose average unit cost was far off, by 27% and 15% in these examples, and the default cubic is now checked against an accurate solve and made flatter until it matches. A curve the plain solve gave within 0.1% is unchanged.
+
+* Fixed the numerical optimizer refusing a reachable goal when all its diagonal restarts failed, before it tried the other starts and the point of the highest outcome.
+
+* An unreachable power goal now always uses the shrinking method, and shrinks to the stage-1 intervention on both links. On the identity link the model can predict the goal of 1 it is set to, so it used to optimize to that goal, and `lago_budget()` counted it as reached. `lago_budget()` now never counts a shrunk run as reached. The power goal warning now says the recommendation is shrunk, to the stage-1 intervention or to `prev_recommended_interventions` when given, and the run no longer also warns that the maximum achievable outcome is below the goal.
+
+* Fixed a binary `lago_budget()` for a rare outcome when maximizing, or for an outcome near 1 when minimizing. Its goal grid starts at 0.02 and ends at 0.98, so a budget that only affords goals beyond it was reported as infeasible. The grid now also fills that gap.
+
+* `lago_budget()` now treats estimated outcomes within 1e-6 of each other as tied. Goals below the no intervention outcome all give the same intervention, and on some platforms the solver noise between them was above the old tolerance, so it could refine a gap far below the best affordable goal and leave budget unspent.
+
+* Fixed `visualize_cost()` replacing an exact cubic coefficient with the slider's rounded value after the slider's range was narrowed.
+
+* `print()`, `summary()` and `lago_report()` now show values closer to 0 than 0.1 with 4 significant digits rather than 4 decimals. This covers the estimate, the interval bounds, the recommended intervention, the effective goal and the test statistic. Values closer to 0 than 1e-6 still show as 0.
+
+* A covariate that `glm()` could not estimate is no longer also reported as held at 0, and a factor covariate with only some levels that `glm()` could not estimate is no longer reported as dropped. `get_confidence_set()` now refuses, with a clear message, a model with any other coefficient `glm()` could not estimate, instead of returning an empty set.
+
+* Center level data now keeps an explicit `include_center_effects = FALSE`. It used to fit center effects anyway with no message, since the argument could not tell FALSE from not given. Its default is now `NULL`, which means TRUE for center level data and FALSE otherwise. Center level data also refuses an `outcome_name` other than `"proportion"`, the column it is fitted on, instead of fitting `proportion` while other parts read the named column.
+
+* Fixed the shrinking method for center level data and weighted data. The stage-1 intervention it shrinks towards was the plain mean of the rows, so an unreachable goal gave a different recommendation than the same patients one row each. It is now weighted by `center_sample_size`, or by the `glm()` weights.
+
+* The confidence set grid now includes each upper bound, as the optimizer grid already did. When the step did not divide the range, the set could miss the corner where the recommendation sits and come back empty. `confidence_set_grid_step_size` must now be finite and positive.
+
+* Fixed the numerical optimizer giving a costlier recommendation when an intervention component is in large units. A restart that ended a hair outside a bound was left out, so a point on the bound was lost, and the solver's fixed tolerances could stop a wide component early. A restart within 1e-8 of a bound now counts as inside it, and a last start is solved in each component's share of its range. Results that were already right are unchanged.
+
+* Fixed the unconditional power goal being held above the stage-1 control rate, which overstated it when the planned control rate, for example at low center characteristic values, was lower.
+
+* Overriding `unit_costs`, `default_cost_fxn_type` or `unit_cost_doses` in `lago_sensitivity()` or `lago_budget()` on a stored result now replaces the stored `cost_list_of_vectors`. The stored list used to stay in place and win.
+
+* Fixed binary `lago_budget()` never trying goals near 0 or 1, so a rare outcome could get a much worse result than the budget buys. The goal grid now extends towards 0 and 1 without passing them.
+
+* The default cubic cost no longer fails for a component held at one dose (equal bounds), which now gets the linear cost, or for narrow bounds far from 0, such as 1000 to 1100. Bounds so far from 0 for their width that the cubic cannot be computed accurately are refused with a clear message.
+
+* The printed cost IQR keeps 3 significant digits for a cost below 1, so a cost in small units no longer shows as 0 - 0.
+
+* A continuous outcome with a family other than gaussian on the identity link, such as quasibinomial, now uses the variance `glm()` reports, which weighs the rows by the family's variance function. Its intervals used to ignore that function.
+
+* The MCP server's `optimize` and `sensitivity` tools now take the next-stage size, `power_goal_approach`, `icc` and `power_goal_cluster_id`, so a power goal can be run through them.
+
+* Fixed the unconditional power goal counting significance in the harmful direction. Its test statistic was squared, so an outcome at which the next stage would show that the intervention is worse also met the power goal. When the treatment arm started below control it could return such a goal, which has almost no power to show benefit, or NA. Only outcomes that show benefit now count.
+
+* Fixed a conditional power goal that cannot be reached silently becoming an outcome goal of 0, which recommended no intervention. Both approaches now warn that the power goal cannot be reached and set the power-implied goal to 1, so the shrinking method is used. The warning no longer blames `icc` when `icc` is 0 or not given.
+
+* Fixed `lago_budget()` with a power goal counting a run as reached when it was shrunk because the power-implied goal could not be reached. It then called a shrunk point the maximum reachable outcome. Such runs are now not reached, and the warning names the power goal.
+
+* Fixed the shrinking method losing precision when an intervention component is in large units. Its search for the needed coefficient stopped at an absolute width of 1e-6, so a small coefficient was found too coarsely, and at very large units the recommendation fell back to the stage-1 values. The width is now relative to the coefficient below 1, so other results are unchanged.
+
+* The interval bounds of the confidence set and of the estimated outcome now keep 4 significant digits below 0.1 rather than 3 decimals. A rare binary outcome showed intervals such as 0.002 to 0.003, and some confidence set rows showed an interval that did not contain the goal although the row was in the set. Bounds of 0.1 or more are unchanged.
+
+* Fixed the binary confidence set running out of memory with four intervention components on the default grid, since it built a matrix with one row and one column per grid point to read its diagonal.
+
+* `glm_family = "quasibinomial"` now takes the logit link by default. It used to fail with an unclear error unless `link` was given.
+
+* Column names that are not valid R names, such as names with spaces, are now refused with a clear message. They used to fail with a parse error, or could fit a different model.
+
+* Fixed `visualize_cost()` losing the small high order coefficients of a cubic cost. Its sliders report values rounded to 5 decimals, so the curve it drew and the cost list it returned and copied could cost half of the curve it set up. The app now keeps the exact values it sets, for the drawn curve too, and the copied text keeps full precision.
+
+* `lago_optimization()` now warns when both `center_weights_for_outcome_goal` and `center_effects_optimization_values` are given, since the center weights are used and the named center is ignored. It also warns that `weights` is ignored for center level data, whose rows are weighted by `center_sample_size`.
+
+* The check that the outcome goal is above or below the observed mean now weighs the rows as `glm()` does, so for center level data it uses the mean over patients rather than over rows.
+
+* `lago_sensitivity()` now refuses an intervention component named like one of its result columns (`value`, `rec_int_cost`, `est_outcome_goal`, `status`), which used to overwrite or hide it. `lago_budget()` likewise refuses a component named like a column it uses in its search (`outcome_goal`, `est_outcome`, `reached`, `affordable` and the others), which used to change its result. The printed summary of `lago_sensitivity()` now pairs each cost with its own value, so a descending sweep is no longer described backwards, and its `baseline` attribute is found for a value built with `seq()`.
+
+* When the outcome goal cannot be reached, `print()`, `summary()`, `plot()` and `lago_report()` now say that the shrinking method was used and no confidence set is computed, rather than telling the user to set `include_confidence_set = TRUE`. The result has a new field `shrinking_method_used`. `print()` of a `lago_budget()` result now says minimum for a minimize budget that does not bind.
+
+* `get_confidence_set()` now accepts a single clustering vector as `cluster_id` and refuses more than two with a clear message.
+
+* With `unit_cost_doses`, the pinned cubic cost now also does not depend on the units of the dose.
+
+* New argument `unit_cost_doses` in `lago_optimization()`: the dose each unit cost in `unit_costs` was measured at. The default cubic cost is then pinned there, so the cost per unit at that dose is the measured unit cost. Without it the cubic cost only matches each unit cost on average over the bounds, which could be far off at the measured dose, and a warning now says so. The cost is otherwise unchanged (#47).
+
+* Fixed the numerical optimizer returning a recommendation that misses the outcome goal. `NlcOptim::solnl()` can stop at a point short of the goal without an error, and that point was kept when it was the cheapest. In one example with interacting components it recommended a point whose estimated outcome was 4.92 against a goal of 9.5. A restart that does not reach the goal is now left out. The optimizer also starts from the point of the highest outcome, and uses that point itself when no restart reaches the goal.
+
+* The numerical optimizer now also starts off the diagonal of the bounds, at the corners and at each component's midpoint. All its restarts started on that diagonal, so a near symmetric problem could stop at a costlier point, or at a saddle point that wrongly made a reachable goal look out of reach. An extra start replaces the answer only when it is clearly cheaper, so other results are unchanged.
+
+* Fixed the default cubic cost depending on the units of `unit_costs`. Its slope was a fixed number rather than one in the units of the cost, so restating the costs in thousands changed the shape of the cost curve and the recommendation. The slope now scales with each unit cost, so a unit cost of 1 is unchanged. Results with the cubic cost and other unit costs should be recomputed. A unit cost of 0 no longer makes the cost calculation run forever, and a negative one is refused.
+
+* The `cost` column of the confidence set now keeps 6 significant digits when that is more precise than 2 decimals, so a cost in small units keeps its precision. Costs of 10000 or more are unchanged, and the printed cost IQR still shows 2 decimals.
+
+* Fixed the overall intervention test on center level data. It compared the mean of the row proportions and counted each row as one patient. It now counts each row's `center_sample_size` patients, so it is the same test as for the same data at the patient level. In one example its sign was wrong.
+
+* Fixed the confidence set when an additional covariate has a coefficient that `glm()` cannot estimate, such as one that is constant within each center. The confidence set was empty for a binary outcome and failed for a continuous one. It is now the confidence set of the fit without that term, which the run already warned it would be.
+
+* A center or period whose rows all have a glm weight of 0 is now left out of the outcome model with a warning. It used to stop the run with a message about collinear predictors.
+
+* A factor or character outcome, and an intervention component that is not numeric, are now refused with a clear message. They used to fail with an unclear error, or with a wrong message about collinear predictors.
+
+* Fixed the confidence interval and the confidence set of a continuous outcome with fixed center or time effects. The variance was clustered on the centers and periods that the fixed effects already model, so with few centers the interval was far too narrow and the confidence set often empty, and with both effects the variance could be negative, so no interval was reported. In one example on the logit link the interval was 0.599 to 0.601 with an empty confidence set, and it is now 0.594 to 0.606. The variance is now the one used without fixed effects. Results without fixed effects, and all binary results, are unchanged. Continuous results with fixed center or time effects should be recomputed (#31).
+
+* The coefficient table of `print()`, `summary()` and `lago_report()` now shows each estimate with the standard error the intervals use, and says which one it is. It used to show the `glm()` summary, whose standard errors for a continuous outcome on the logit link, or with fixed effects, were not the ones the intervals used (#30).
+
+* Fixed `lago_optimization()`, `print()`, `summary()` and `lago_report()` failing with "subscript out of bounds" for a binary or continuous logit outcome with fixed center effects and more than one center weight, which includes the default weights. The interval of the weighted average center was correct but lost its `lower` and `upper` names, which the printed output and the Python wrapper read.
+
+* `print()`, `summary()`, `plot()` and `lago_report()` now label the interval and the confidence set with the level they were computed at, from `confidence_set_alpha`. They always said 95%, so an 80% interval was printed as a 95% one.
+
+* Fixed three ways `lago_budget()` could miss the best affordable outcome. When several goals tied on the estimated outcome, as all the goals below the no intervention outcome do, it refined the gap above the lowest of them rather than the highest, leaving budget unspent. It stopped extending its goal grid after 6 extensions. So when the best affordable outcome was far above the observed range, it was not found, and the budget was still reported as not binding. It now extends up to 30 times and warns if that is not enough. With `n_grid = 2` its refinement pass re-ran the same two goals, so nothing was refined, and it now tries goals strictly inside the gap. Other results of `lago_budget()` can also change slightly, within the resolution of its goal grid.
+
+* Fixed the default center weights for center level data using only each center's first row of `center_sample_size`. With several rows per center of different sizes, such as one row per center and period, the weighted average center then depended on the order of the rows and did not match the same data at the patient level. Each center is now weighted by the sum of its `center_sample_size`, which is how `glm()` weights its rows. Results for center level data with several rows per center and the default weights should be recomputed.
+
+* Fixed grid search never trying an upper bound that its step does not reach, which the default steps (a twentieth of the observed range) often do not reach when the bounds differ from the observed range. It then returned a costlier recommendation, or said the goal could not be reached and shrank, when the upper bound would have reached it. The grid of each component now includes its upper bound.
+
+* Fixed the power goal using the control rate at center characteristic value 0, the reference center and the reference period. The next-stage control arm gets no intervention, and its rate was taken as `expit()` of the model intercept, which is the rate only on the logit link when the model has no other terms. On the identity link the intercept is already the rate, so `expit()` of it was wrong even without other terms. With center characteristics or fixed center effects, the power-implied outcome and the recommendation then changed when a characteristic was merely shifted by a constant or the reference center was changed. In one example the raw characteristic gave a power-implied outcome of 0.294, whose true power is 0.215 against a goal of 0.8, while the centered one gave the correct 0.467. The control rate is now the estimated outcome with no intervention at the same planning values as the outcome goal: the center characteristic values, the center weights or named center, and the period. Results with a power goal and center characteristics, fixed center effects or fixed time effects, or on the identity link, should be recomputed.
+
+* Fixed the power goal on center level data counting each row as one patient and summing the proportions as the number of events. It now counts each row's `center_sample_size` patients and its events, as for the same data at the patient level, including the stage-1 cluster sizes used with `icc`. A row without `center_sample_size` is left out, as `glm()` leaves it out. In one example the power-implied outcome was 0.399, with a true power of 0.889 against a goal of 0.8, and is now 0.343, the same as for the patient level data.
+
+* Fixed the confidence interval and the confidence set of the weighted average center on the logit link. The reported outcome is the weighted mean of each center's probability, but its interval was built for `expit()` of the weighted mean linear predictor, a different quantity, so the printed interval could exclude its own estimate, for example an estimated outcome of 0.75 with an interval of 0.764 to 0.835. The interval is now the delta method interval of the weighted mean probability, for binary and continuous outcomes and for individual and center level data. A single named center, and the identity link, are unchanged. Confidence sets for the weighted average center on the logit link should be recomputed.
+
+* Fixed three errors in the shrinking method used when the outcome goal cannot be reached. With interaction terms it read each main component's coefficient by its position in `main_components`, so listing an interaction term before a main component, or the main components in another order than in `intervention_components`, gave a different recommendation for the same model. It also searched for the needed coefficient only up to 100, so an outcome on a large scale, such as a weight in grams, gave a different recommendation than the same outcome in kilograms. When a step of the search landed on the goal exactly, the search also returned the lower end of its bracket instead of that step, which could be far from the needed coefficient. Results that used the shrinking method should be recomputed, most of all those with interaction terms or with a needed coefficient above 100.
+
+* The documentation of `shrinkage_threshold` now says that it is not used. The shrinking method is applied whenever the outcome goal is not estimated to be reachable, which has been the behavior since the threshold rule was removed.
+
+* Fixed the in-browser playground treating a numeric `NaN` period as a missing value when it checks which centers have a row the outcome model can use. The package turns a numeric `period` column into a factor, which keeps `NaN` as a level and its rows in the fit, so with fixed center and time effects the playground could refuse to run, or say a center could not be optimized for, when the package would fit it. When `period` is used as a numeric intervention component or covariate instead, a `NaN` still counts as missing, as it does in `glm()`.
+
+* Three input problems now get clearer refusals. `center_effects_optimization_values = NA_character_` with a `center` column that has missing values but no explicit `NA` level failed with "values in center_weights_for_outcome_goal must sum up to 1", and now says that `NA_character_` is not one of the centers and how to make the missing centers an explicit level with `addNA()`. The three refusals of `center_effects_optimization_values` no longer print a line break and a run of spaces in the middle of the sentence, and the one for an unknown center names the value. A global `options(na.action = "na.pass")` or `"na.fail"` with a missing value in a model variable or its glm weight failed inside `glm()` with an error that did not name the option, and is now refused up front with a message that says to use `"na.omit"` or `"na.exclude"`. Data without missing values still runs under either option.
+
+* Fixed wrong results when two coefficients of the outcome model got the same name. `glm()` names a factor coefficient by joining the column name and the level, so a level labeled with the text `"NA"` and an explicit `NA` level (as from `addNA()`) both became, for example, `centerNA`, and a factor `visit` with level `2` and a numeric column `visit2` both became `visit2`. The package reads coefficients by name. With fixed center effects and `include_confidence_set = FALSE`, the recommendation was then computed for the wrong center, or with the center weights paired with the wrong centers, without any error. With the confidence set, the call failed with a message about unmatched coefficients. Such a fit is now refused with a message that names the coefficient and its columns. This also refuses some fits that gave correct results before, such as a period or covariate with both kinds of `NA` level and no confidence set, so that one rule applies everywhere. Center results from such data computed without the confidence set should be recomputed after renaming one of the levels or columns. When every run of a sweep fails, such as with this refusal or an outcome model that cannot be fitted, `lago_budget()` still returns `feasible = FALSE`, but its warning and printed result now give the error of the first failed run, and the new `run_error` field holds it. The printed result no longer suggests a larger budget in that case.
+
+* The documentation of `get_confidence_set()` now says that `center_weights_for_outcome_goal` has one weight per center of the fitted model, in the order of its center levels, and the documentation of `center_effects_optimization_values` now says that `NA_character_` selects an explicit `NA` center level. The README examples now show the outcome model's actual printed call.
+
+* `lago_sensitivity()` and `lago_budget()` are faster. No input they can sweep changes the outcome model, but every run refitted it, which was most of the time of a sweep. A sweep now fits the model once and reuses it for every run with identical fitting inputs, and a budget search shares one fit across all of its sweeps. A 25 value sensitivity sweep on `BB_data` went from 3.7 to 1.3 seconds, and a default budget search from 6.6 to 2.3 seconds. Results are unchanged, and the warnings and messages from the fit are still raised for every run. A single `lago_optimization()` call always fits its own model.
+
+* `lago_sensitivity()` and `lago_budget()` now show each message about how the inputs were read once per call, instead of once for every run of the sweep. Examples are the note that the `center` column was converted to a factor and the note that `optimization_method` was switched to grid search. A message is hidden only when its text is exactly the same as one already shown. Other messages, such as a note about one run's power goal, and the progress lines shown with `quiet = FALSE` still appear for every run. The note that `default_cost_fxn_type` is ignored when `cost_list_of_vectors` is given is now sent as a message like the other input notes, rather than printed with `print()`, so it no longer shows as `[1] "..."` in the output.
+
 # LAGOtrials 1.1.0
 
 * Fixed two unclear refusals for fixed center and time effects. An all `NA` `center` column was refused with "values in center_weights_for_outcome_goal must sum up to 1", or with a message about the length of `center_weights_for_outcome_goal` when the weights were given. It is now refused with the same kind of message an all `NA` `period` column gets. A center or period whose rows all have zero weight counted as usable, so when no other center or period was left the fit failed with a rank deficiency message that blamed collinear predictors. Such a level no longer counts, and the message names the center or period that still has a positively weighted row, if there is one.

@@ -15,6 +15,7 @@ validate_inputs <- function(
     icc = NULL,
     power_goal_cluster_id = NULL,
     unit_costs = NULL,
+    unit_cost_doses = NULL,
     default_cost_fxn_type = "cubic",
     cost_list_of_vectors = NULL,
     glm_family = "default",
@@ -31,7 +32,7 @@ validate_inputs <- function(
     optimization_grid_search_step_size = NULL,
     confidence_set_grid_step_size = NULL,
     include_confidence_set = TRUE,
-    include_center_effects = FALSE,
+    include_center_effects = NULL,
     center_effects_optimization_values = NULL,
     include_time_effects = FALSE,
     include_interaction_terms = FALSE,
@@ -96,6 +97,20 @@ validate_inputs <- function(
       "must be either 'continuous' or 'binary'."
     ))
   }
+  # a factor or character outcome has no mean to compare the goal against
+  outcome_column <- data[[outcome_name]]
+  if (!is.numeric(outcome_column) && !is.logical(outcome_column)) {
+    stop(paste0(
+      "The outcome column '", outcome_name, "' must be numeric",
+      if (outcome_type == "binary") ", with 0 and 1 for a binary outcome",
+      ", but it is a ", class(outcome_column)[1], " column. Recode it, for ",
+      "example with ",
+      if (outcome_type == "binary") {
+        paste0("as.numeric(data$", outcome_name, " == \"yes\") for yes and no values, or ")
+      },
+      "as.numeric(as.character(data$", outcome_name, ")) for values written as numbers."
+    ))
+  }
   # check if the input data structure is center_level when
   # the outcome type is continuous.
   if (input_data_structure == "center_level") {
@@ -122,6 +137,13 @@ validate_inputs <- function(
     stop(sprintf(
       "The following required columns are missing: %s",
       paste(missing_columns, collapse = ", ")
+    ))
+  }
+  # center level data is fitted on its proportion column, so the outcome must be it
+  if (input_data_structure == "center_level" && !identical(outcome_name, "proportion")) {
+    stop(paste0(
+      "For center level data the outcome is the 'proportion' column, so ",
+      "outcome_name must be \"proportion\", not \"", outcome_name, "\"."
     ))
   }
 
@@ -160,13 +182,21 @@ validate_inputs <- function(
   }
   # assign link based on the glm_family
   if (link == "default") {
-    if (glm_family == "binomial") {
+    # a quasibinomial outcome is a proportion, so it takes the logit link too
+    if (glm_family %in% c("binomial", "quasibinomial")) {
       link <- "logit"
     } else if (glm_family == "gaussian") {
       link <- "identity"
     }
   }
 
+  # center level rows are weighted by their center_sample_size
+  if (!is.null(weights) && input_data_structure == "center_level") {
+    input_warning(paste(
+      "'weights' is ignored for center level data, whose rows are weighted",
+      "by their center_sample_size."
+    ))
+  }
   # check if the provided weights option is numeric
   if (!is.null(weights)) {
     if (!is.numeric(weights)) {
@@ -219,6 +249,20 @@ validate_inputs <- function(
       "or supply observed values."
     ))
   }
+  # a component is a dose, and glm() would code a non-numeric one as levels
+  non_numeric_components <- intervention_components[!vapply(
+    intervention_components,
+    function(component) is.numeric(data[[component]]),
+    logical(1)
+  )]
+  if (length(non_numeric_components) > 0) {
+    stop(paste0(
+      "The intervention component(s) ",
+      paste0("'", non_numeric_components, "'", collapse = ", "),
+      " must be numeric columns. Recode a yes or no component as 0 and 1, ",
+      "for example with as.numeric()."
+    ))
+  }
 
   # check if center_characteristics is a character vector type
   if (length(center_characteristics) > 0) {
@@ -264,13 +308,15 @@ validate_inputs <- function(
     }
   }
 
-  # check whether the include_center_effects indicator is boolean
-  if (!is.logical(include_center_effects)) {
-    stop("The include_center_effects indicator must be a boolean.")
+  # if include_center_effects is not specified, set the default value: TRUE
+  # for center level data, FALSE otherwise. A value the user gave is kept.
+  if (is.null(include_center_effects)) {
+    include_center_effects <- input_data_structure == "center_level"
   }
-  # if include_center_effects is not specified, set the default value
-  if (input_data_structure == "center_level" && !include_center_effects) {
-    include_center_effects <- TRUE
+  # check whether the include_center_effects indicator is boolean
+  if (!is.logical(include_center_effects) || length(include_center_effects) != 1 ||
+    is.na(include_center_effects)) {
+    stop("The include_center_effects indicator must be a boolean.")
   }
 
   # check whether center_characteristics and center effects are both included
@@ -296,17 +342,15 @@ validate_inputs <- function(
     if (all(is.na(data$center))) {
       stop(paste0(
         "Fixed center effects need at least two centers, but the data has no ",
-        "observed center. Fill in the center column",
-        if (input_data_structure != "center_level") {
-          ", or set include_center_effects = FALSE"
-        }, "."
+        "observed center. Fill in the center column, or set ",
+        "include_center_effects = FALSE."
       ))
     }
     # if "center" column of the input data is not a factor,
     # change it to factor and print a warning message
     if (!is.factor(data$center)) {
       data$center <- as.factor(data$center)
-      message(paste(
+      input_note(paste(
         "'center' column is not a factor type. To ensure",
         "the correct model fit, it has been converted",
         "to the factor type."
@@ -315,7 +359,7 @@ validate_inputs <- function(
     # an unordered factor, so it is treated as center labels and not as a scale
     if (is.ordered(data$center)) {
       class(data$center) <- "factor"
-      message(paste(
+      input_note(paste(
         "'center' column is an ordered factor. It has been converted to an",
         "unordered factor with the same levels, so the model fits one effect",
         "per center."
@@ -349,6 +393,13 @@ validate_inputs <- function(
         "the number of unique facilities in the input data."
       ))
     }
+    if (!is.null(center_effects_optimization_values)) {
+      input_warning(paste(
+        "Both 'center_weights_for_outcome_goal' and",
+        "'center_effects_optimization_values' are given. The center weights",
+        "are used and the named center is ignored. Give only one of them."
+      ))
+    }
   } else {
     # if center_weights_for_outcome_goal is not specified, but
     # include_center_effects is set to TRUE, we calculate its default values
@@ -357,11 +408,11 @@ validate_inputs <- function(
       # then we calculate the default values for center weights
       if (is.null(center_effects_optimization_values)) {
         if (input_data_structure == "center_level") {
-          # each center's size is its first observed center_sample_size
+          # each center's size is its patients, the sum over its rows, as glm() weights them
           center_sizes <- tapply(
             data$center_sample_size,
             data$center,
-            function(x) x[!is.na(x)][1]
+            function(x) if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
           )
           no_size <- names(center_sizes)[is.na(center_sizes)]
           if (length(no_size) > 0) {
@@ -382,21 +433,26 @@ validate_inputs <- function(
         # we set the weight for that specific center to 1, rest to 0
         if (!is.character(center_effects_optimization_values)) {
           stop(paste(
-            "center_effects_optimization_values
-                        must be a character."
+            "center_effects_optimization_values must be a character string",
+            "naming one center."
           ))
         }
         if (length(center_effects_optimization_values) != 1) {
-          stop(paste(
-            "center_effects_optimization_values
-                        must be a single value."
-          ))
+          stop("center_effects_optimization_values must be a single center name.")
         }
-        if (!center_effects_optimization_values %in%
-          unique(data$center)) {
-          stop(paste(
-            "center_effects_optimization_values
-                        must be one of the centers."
+        # the levels, so a missing center without an explicit NA level is not a center
+        if (!center_effects_optimization_values %in% levels(data$center)) {
+          missing_name <- is.na(center_effects_optimization_values)
+          stop(paste0(
+            "center_effects_optimization_values (",
+            if (missing_name) "NA_character_" else center_effects_optimization_values,
+            ") must be one of the centers in the 'center' column.",
+            if (missing_name) {
+              paste(
+                " To select the rows with a missing center, make them an",
+                "explicit level with addNA()."
+              )
+            }
           ))
         }
         # by level, so an explicit NA level keeps its place among the centers
@@ -500,7 +556,7 @@ validate_inputs <- function(
     # change it to factor and print a warning message
     if (!is.factor(data$period)) {
       data$period <- as.factor(data$period)
-      message(paste(
+      input_note(paste(
         "'period' column is not a factor type. To ensure",
         "the correct model fit, it has been converted",
         "to the factor type."
@@ -509,7 +565,7 @@ validate_inputs <- function(
     # an unordered factor, so it is treated as period labels and not as a scale
     if (is.ordered(data$period)) {
       class(data$period) <- "factor"
-      message(paste(
+      input_note(paste(
         "'period' column is an ordered factor. It has been converted to an",
         "unordered factor with the same levels, so the model fits one effect",
         "per period."
@@ -637,6 +693,23 @@ validate_inputs <- function(
     }
   }
 
+  # the model formula is built from these names, so each must be a valid R
+  # name. An interaction term such as a:b is quoted where it is used.
+  model_names <- unique(c(
+    outcome_name, intervention_components, main_components,
+    additional_covariates, center_characteristics
+  ))
+  model_names <- model_names[!grepl(":", model_names, fixed = TRUE)]
+  bad_names <- model_names[make.names(model_names) != model_names]
+  if (length(bad_names) > 0) {
+    stop(paste0(
+      "The column name(s) ", paste0("'", bad_names, "'", collapse = ", "),
+      " are not valid R names, so they cannot be used in the outcome model ",
+      "formula. Rename them, for example with make.names(), which gives ",
+      paste0("'", make.names(bad_names), "'", collapse = ", "), "."
+    ))
+  }
+
   # check if intervention_lower_bounds and intervention_upper_bounds are both
   # numerical vectors
   if (!(is.vector(intervention_lower_bounds) &&
@@ -720,6 +793,9 @@ validate_inputs <- function(
     if (!is.numeric(unit_costs)) {
       stop("unit_costs must be a numeric vector.")
     }
+    if (any(!is.finite(unit_costs)) || any(unit_costs < 0)) {
+      stop("unit_costs must be finite and not negative.")
+    }
     # check if the dimension of unit_costs matches
     # the dimension of intervention_components or the dimension
     # of main_components
@@ -748,6 +824,29 @@ validate_inputs <- function(
       stop(sprintf(
         "default_cost_fxn_type must be one of the supported types. The supported types are: %s.",
         paste(supported_cost_fxn_types, collapse = ", ")
+      ))
+    }
+    # the dose each unit cost was measured at pins the cubic cost there
+    if (!is.null(unit_cost_doses)) {
+      if (!is.numeric(unit_cost_doses) || length(unit_cost_doses) != length(unit_costs) ||
+        any(!is.finite(unit_cost_doses))) {
+        stop(paste(
+          "unit_cost_doses must be a finite numeric vector with one dose for",
+          "each unit cost."
+        ))
+      }
+      if (any(unit_cost_doses < intervention_lower_bounds) ||
+        any(unit_cost_doses > intervention_upper_bounds)) {
+        stop(paste(
+          "Each value of unit_cost_doses must lie within the lower and upper",
+          "bounds of its intervention component."
+        ))
+      }
+    } else if (is.null(cost_list_of_vectors) && default_cost_fxn_type == "cubic") {
+      input_warning(paste(
+        "'unit_cost_doses' is not given, so the cubic cost only matches each",
+        "unit cost on average over the bounds, not at the dose it was measured",
+        "at. Give the dose each unit cost was measured at to pin the cost there."
       ))
     }
   }
@@ -789,7 +888,7 @@ validate_inputs <- function(
     }
     # check if default_cost_fxn_type is also provided
     if (!is.null(default_cost_fxn_type) && !quiet) {
-      print(paste(
+      input_note(paste(
         "When 'cost_list_of_vectors' is provided,",
         "'default_cost_fxn_type' is ignored."
       ))
@@ -863,7 +962,7 @@ validate_inputs <- function(
   if (!is.null(optimization_grid_search_step_size) &&
     optimization_method == "numerical") {
     optimization_method <- "grid_search"
-    message(paste(
+    input_note(paste(
       "'optimization_grid_search_step_size' was provided, so",
       "'optimization_method' has been switched to 'grid_search'.",
       "To use the numerical method instead, remove",
@@ -875,7 +974,7 @@ validate_inputs <- function(
   # check the number of intervention components
   if (optimization_method == "grid_search") {
     if (length(intervention_components) > 3) {
-      message(paste0(
+      input_note(paste0(
         "There are more than 3 intervention components, and the grid search ",
         "algorithm may take significant amount of time to run. ",
         "Please consider adjusting the step size, or switch to the ",
@@ -920,27 +1019,42 @@ validate_inputs <- function(
   # when only a power goal is provided (outcome_goal is NULL), the goal is
   # always to increase the outcome to reach the desired power, so
   # lower_outcome_goal is FALSE and the intention checks are skipped.
+  # the observed mean the goal is compared with, weighted as glm() weights the
+  # rows, so center level data is averaged over patients rather than rows
+  observed_mean <- local({
+    y <- data[[outcome_name]]
+    w <- if (input_data_structure == "center_level") {
+      data$center_sample_size
+    } else if (!is.null(weights)) {
+      weights
+    } else {
+      rep(1, length(y))
+    }
+    ok <- !is.na(y) & !is.na(w)
+    m <- if (any(ok) && sum(w[ok]) > 0) stats::weighted.mean(y[ok], w[ok]) else NaN
+    if (is.finite(m)) m else mean(y, na.rm = TRUE)
+  })
   if (is.null(outcome_goal)) {
     lower_outcome_goal <- FALSE
   } else if (outcome_goal_intention == "minimize") {
     lower_outcome_goal <- TRUE
-    if (outcome_goal > mean(data[[outcome_name]], na.rm = TRUE)) {
+    if (outcome_goal > observed_mean) {
       warning(paste(
         "The specified outcome goal intention is",
         "to minimize the outcome.",
         "The observed mean of the outcome is",
-        mean(data[[outcome_name]], na.rm = TRUE),
+        observed_mean,
         "and the specified outcome goal is", outcome_goal, "."
       ))
     }
   } else {
     lower_outcome_goal <- FALSE
-    if (outcome_goal <= mean(data[[outcome_name]], na.rm = TRUE)) {
+    if (outcome_goal <= observed_mean) {
       warning(paste(
         "The specified outcome goal intention",
         "is to maximize the outcome.",
         "The observed mean of the outcome is",
-        mean(data[[outcome_name]], na.rm = TRUE),
+        observed_mean,
         "and the specified outcome goal is", outcome_goal, "."
       ))
     }
@@ -979,6 +1093,10 @@ validate_inputs <- function(
         "search algorithm in the confidence set calculation",
         "must be the same as the length of 'main_components'."
       ))
+    }
+    if (any(!is.finite(confidence_set_grid_step_size)) ||
+      any(confidence_set_grid_step_size <= 0)) {
+      stop("confidence_set_grid_step_size must be finite and positive.")
     }
   }
 
@@ -1180,7 +1298,7 @@ validate_inputs <- function(
     }
   } else if (!is.null(icc)) {
     # icc only affects the power calculation; without a power goal it is a no-op.
-    message("icc is ignored because no power_goal was provided.")
+    input_note("icc is ignored because no power_goal was provided.")
   }
 
   # check if power_goal_approach is a character type
@@ -1209,6 +1327,7 @@ validate_inputs <- function(
     intervention_upper_bounds = intervention_upper_bounds,
     outcome_goal = outcome_goal,
     unit_costs = unit_costs,
+    unit_cost_doses = unit_cost_doses,
     default_cost_fxn_type = default_cost_fxn_type,
     cost_list_of_vectors = cost_list_of_vectors,
     glm_family = glm_family,
@@ -1412,4 +1531,22 @@ refuse_non_unit_weight_sum <- function(center_weights_for_outcome_goal) {
     ))
   }
   invisible(NULL)
+}
+
+# Signal an input note, a message about how the inputs were read. A sweep shows
+# each one once rather than once per run. See show_each_input_note_once().
+input_note <- function(text) {
+  message(structure(
+    class = c("lago_input_note", "message", "condition"),
+    list(message = paste0(text, "\n"), call = NULL)
+  ))
+}
+
+# Signal an input warning, a warning about how the inputs were read. A sweep
+# shows each one once rather than once per run, as it does an input note.
+input_warning <- function(text) {
+  warning(structure(
+    class = c("lago_input_warning", "warning", "condition"),
+    list(message = text, call = NULL)
+  ))
 }

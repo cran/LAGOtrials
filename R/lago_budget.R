@@ -30,9 +30,9 @@
 #' `unit_costs`).
 #' @param n_grid A single integer (>= 2) giving how many outcome goals to try
 #' across the outcome's range. Larger values give a finer, more precise answer
-#' at the cost of more optimization runs. A second refinement pass is run around
-#' the affordability boundary, so the effective resolution is finer than
-#' `n_grid` alone. Default 25.
+#' at the cost of more optimization runs. A second refinement pass tries
+#' `n_grid` more goals strictly inside the gap at the affordability boundary,
+#' so the effective resolution is finer than `n_grid` alone. Default 25.
 #' @param quiet A boolean forwarded to [lago_optimization()] via
 #' [lago_sensitivity()]. Defaults to `TRUE` so the search is not noisy.
 #'
@@ -46,14 +46,21 @@
 #' goals the recommendation actually delivers are considered). Among the reached
 #' goals whose recommended cost is at most `budget`, the one with the best
 #' estimated outcome is chosen (largest for `"maximize"`, smallest for
-#' `"minimize"`). The grid is extended in the improving direction until goals
-#' stop being reached or affordable, and a refinement sweep is then run near the
-#' affordability boundary to tighten the estimate.
+#' `"minimize"`). Goals that tie on the estimated outcome return the same
+#' intervention, and the one furthest in the improving direction is taken. The
+#' grid is extended in the improving direction until goals stop being reached
+#' or affordable, up to 30 times with a warning if that is not enough, and a
+#' refinement sweep is then run near the affordability boundary to tighten the
+#' estimate.
 #'
 #' If no reachable goal is affordable (the budget is below the cost of even the
 #' cheapest reachable intervention), the result has `feasible = FALSE` and `NA`
 #' recommendation fields. If every reachable goal is affordable, the budget does
 #' not bind (`binding = FALSE`) and the maximum reachable outcome is returned.
+#' If [lago_optimization()] fails for every goal of a sweep, for example because
+#' the outcome model cannot be fitted, the result has `feasible = FALSE`, the
+#' warning and the printed result give the error of the first failed run, and
+#' `run_error` holds it.
 #'
 #' @return An object of class `"lago_budget"`, a list with:
 #' \describe{
@@ -74,6 +81,8 @@
 #'   `affordable`, `status`.}
 #'   \item{component_names}{The intervention component names.}
 #'   \item{intention}{The `outcome_goal_intention` used.}
+#'   \item{run_error}{The error of the first failed run when every run of a
+#'   sweep failed, otherwise `NULL`.}
 #' }
 #'
 #' @examples
@@ -135,8 +144,7 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
         "of the package, or pass the lago_optimization() arguments directly."
       ))
     }
-    base <- stored
-    for (nm in names(dots)) base[[nm]] <- dots[[nm]]
+    base <- merge_call_args(stored, dots)
   } else {
     base <- dots
   }
@@ -163,6 +171,21 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
       "`object` or `...`) to run a budget search."
     ))
   }
+  # each component gets a column of the search table, next to these fixed ones
+  components <- if (isTRUE(base$include_interaction_terms) && !is.null(base$main_components)) {
+    base$main_components
+  } else {
+    base$intervention_components
+  }
+  reserved <- c("outcome_goal", "rec_int_cost", "est_outcome", "status", "reached", "affordable")
+  clashing <- intersect(gsub("`", "", components), reserved)
+  if (length(clashing) > 0) {
+    stop(paste0(
+      "The intervention component(s) ", paste0("'", clashing, "'", collapse = ", "),
+      " have the name of a column lago_budget() uses in its search (",
+      paste(reserved, collapse = ", "), "). Rename them in the data."
+    ))
+  }
   if (!outcome_name %in% names(data)) {
     stop(sprintf("`outcome_name` \"%s\" is not a column of `data`.", outcome_name))
   }
@@ -184,6 +207,11 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
   # recommended cost, estimated outcome and per-run status. lago_sensitivity()
   # warns when some runs fail; unreachable goals are expected here, so that
   # warning is muffled (genuine data/model warnings from each fit still show).
+  # each sweep validates the same inputs, so each input note is shown once overall
+  once <- show_each_input_note_once()
+  run_error <- NULL
+  # every sweep fits the same outcome model, so they share one fit
+  if (open_fit_cache()) on.exit(close_fit_cache(), add = TRUE)
   sweep <- function(goals) {
     sens_args <- c(
       list(object = object), dots,
@@ -192,6 +220,8 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
     sens <- withCallingHandlers(
       do.call(lago_sensitivity, sens_args),
       warning = function(w) {
+        # an input warning is shown once over all the sweeps
+        once(w)
         # muffle warnings that are artifacts of scanning the goal range, not of
         # the user's chosen configuration: lago_sensitivity()'s "N run(s) failed"
         # summary; lago_optimization()'s "the specified outcome goal is <below/at
@@ -207,8 +237,13 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
           grepl("not estimated to be achievable", m)) {
           invokeRestart("muffleWarning")
         }
-      }
+      },
+      message = once
     )
+    # every goal failing is a problem with the inputs, so keep its error to report
+    if (is.null(run_error) && nrow(sens) > 0 && all(sens$status == "error")) {
+      run_error <<- unname(attr(sens, "error_messages")[1])
+    }
     comps <- attr(sens, "component_names")
     ok <- sens$status == "ok" &
       is.finite(sens$rec_int_cost) & is.finite(sens$est_outcome_goal)
@@ -218,10 +253,20 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
     # only goals the recommendation actually meets as `reached` (est reaches the
     # goal, up to a tolerance; overshoot from the grid counts as reached).
     tol <- 1e-6 * pmax(1, abs(sens$value))
-    reached <- ok & (if (maximize) {
-      sens$est_outcome_goal >= sens$value - tol
+    # with a power goal a run targets the higher power implied goal, so it
+    # reaches its goal only when it meets that one
+    target <- sens$value
+    effective <- attr(sens, "effective_outcome_goal")
+    if (maximize && length(effective) == length(target)) {
+      target <- ifelse(is.na(effective), target, pmax(target, effective))
+    }
+    # a shrunk run did not reach its goal, whatever its estimate
+    shrunk <- attr(sens, "shrinking_method_used")
+    not_shrunk <- if (length(shrunk) == length(target)) !(shrunk %in% TRUE) else TRUE
+    reached <- ok & not_shrunk & (if (maximize) {
+      sens$est_outcome_goal >= target - tol
     } else {
-      sens$est_outcome_goal <= sens$value + tol
+      sens$est_outcome_goal <= target + tol
     })
     data.frame(
       outcome_goal = sens$value,
@@ -257,11 +302,34 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
     # extending the grid to its cap for a large budget.
     isTRUE(row$reached && row$affordable)
   }
+  # the span doubles with each extension, so 30 covers about 1e9 times the range
   extensions <- 0L
-  while (extreme_ok_afford(fr) && extensions < 6L) {
+  # a binary goal cannot pass 0 or 1, so the search stops once the improving
+  # most reached goal is at that limit, as on the identity link it can be
+  at_limit <- function(df) {
+    if (!identical(outcome_type, "binary")) {
+      return(FALSE)
+    }
+    g <- if (maximize) max(df$outcome_goal) else min(df$outcome_goal)
+    est <- df$est_outcome[df$outcome_goal == g][1]
+    gap <- if (maximize) 1 - g else g
+    gap < 1e-6 || (maximize && isTRUE(est >= 1)) || (!maximize && isTRUE(est <= 0))
+  }
+  while (extreme_ok_afford(fr) && !at_limit(fr) && extensions < 30L) {
     span <- diff(range(fr$outcome_goal))
     if (!is.finite(span) || span <= 0) span <- abs(fr$outcome_goal[1]) + 1
-    if (maximize) {
+    if (identical(outcome_type, "binary")) {
+      # a probability cannot pass 0 or 1, so the new goals fill the gap
+      # towards it, strictly inside
+      inside <- seq(0, 1, length.out = n_grid + 2L)[-c(1L, n_grid + 2L)]
+      new_goals <- if (maximize) {
+        g0 <- max(fr$outcome_goal)
+        g0 + (1 - g0) * inside
+      } else {
+        g0 <- min(fr$outcome_goal)
+        g0 * inside
+      }
+    } else if (maximize) {
       g0 <- max(fr$outcome_goal)
       new_goals <- seq(g0, g0 + span, length.out = n_grid + 1L)[-1]
     } else {
@@ -272,6 +340,13 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
     fr <- fr[order(fr$outcome_goal), , drop = FALSE]
     rownames(fr) <- NULL
     extensions <- extensions + 1L
+  }
+  if (extreme_ok_afford(fr) && !at_limit(fr)) {
+    warning(paste(
+      "The goal grid was extended 30 times and its best goal is still reached",
+      "and affordable, so a better affordable outcome may exist. Check the",
+      "intervention bounds."
+    ), call. = FALSE)
   }
 
   # index of the best affordable, reachable goal (best = largest outcome for
@@ -284,7 +359,41 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
     if (!length(aff)) {
       return(NA_integer_)
     }
-    aff[if (maximize) which.max(df$est_outcome[aff]) else which.min(df$est_outcome[aff])]
+    best <- if (maximize) max(df$est_outcome[aff]) else min(df$est_outcome[aff])
+    # goals that tie on the outcome all return the same intervention, so take
+    # the furthest one in the improving direction, where the refinement belongs
+    # within the solver's tolerance, since its last digits differ from goal to
+    # goal and from platform to platform
+    tied <- aff[abs(df$est_outcome[aff] - best) <= 1e-6 * max(abs(best), 1e-12)]
+    tied[if (maximize) which.max(df$outcome_goal[tied]) else which.min(df$outcome_goal[tied])]
+  }
+
+  # a rare binary outcome may afford only goals below the grid when maximizing,
+  # or above it when minimizing, so the grid also fills the gap the other way,
+  # towards 0 or 1, until a reached goal is affordable. Once some goal is
+  # reached, it stops when a pass makes the cheapest reached goal no cheaper,
+  # since the goals further on then cost the same, at the lower bounds.
+  if (identical(outcome_type, "binary")) {
+    inside <- seq(0, 1, length.out = n_grid + 2L)[-c(1L, n_grid + 2L)]
+    cheapest_reached <- function(df) {
+      costs <- df$rec_int_cost[df$reached]
+      if (length(costs)) min(costs) else NA_real_
+    }
+    passes <- 0L
+    cheapest <- cheapest_reached(fr)
+    while (is.na(best_idx(fr)) && passes < 30L) {
+      g0 <- if (maximize) min(fr$outcome_goal) else max(fr$outcome_goal)
+      gap <- if (maximize) g0 else 1 - g0
+      if (gap < 1e-6) break
+      new_goals <- if (maximize) g0 * inside else g0 + (1 - g0) * inside
+      fr <- rbind(fr, sweep(new_goals))
+      fr <- fr[order(fr$outcome_goal), , drop = FALSE]
+      rownames(fr) <- NULL
+      passes <- passes + 1L
+      now <- cheapest_reached(fr)
+      if (!is.na(cheapest) && !(now < cheapest - 1e-9 * max(1, abs(cheapest)))) break
+      cheapest <- now
+    }
   }
 
   bi <- best_idx(fr)
@@ -305,7 +414,8 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
       lo <- min(fr$outcome_goal[bi], fr$outcome_goal[neighbor])
       hi <- max(fr$outcome_goal[bi], fr$outcome_goal[neighbor])
       if (hi > lo) {
-        fr2 <- sweep(seq(lo, hi, length.out = n_grid))
+        # only goals strictly inside the gap, so n_grid = 2 still refines it
+        fr2 <- sweep(seq(lo, hi, length.out = n_grid + 2L)[-c(1L, n_grid + 2L)])
         fr <- rbind(fr, fr2)
         fr <- fr[order(fr$outcome_goal), , drop = FALSE]
         rownames(fr) <- NULL
@@ -348,11 +458,20 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
     } else {
       NA_real_
     }
-    if (n_reachable == 0L) {
+    if (n_reachable == 0L && !is.null(run_error)) {
+      warning(paste(
+        "No outcome goal in the searched range was reachable, because every",
+        "run of lago_optimization() failed. The first failed with:", run_error
+      ), call. = FALSE)
+    } else if (n_reachable == 0L) {
       warning(paste(
         "No outcome goal in the searched range was reachable, so no",
-        "budget-constrained recommendation could be made. Check the model,",
-        "bounds and outcome type."
+        "budget-constrained recommendation could be made.",
+        if (!is.null(base$power_goal)) {
+          "Every run also has to reach the outcome the power goal implies, so check the power goal and the next-stage size, as well as the model and bounds."
+        } else {
+          "Check the model, bounds and outcome type."
+        }
       ), call. = FALSE)
     } else {
       warning(sprintf(paste(
@@ -379,6 +498,7 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
   rownames(result$frontier) <- NULL
   result$component_names <- comps
   result$intention <- intention
+  result$run_error <- run_error
   class(result) <- "lago_budget"
   result
 }
@@ -412,10 +532,23 @@ lago_budget <- function(object = NULL, ..., budget, n_grid = 25L,
 print.lago_budget <- function(x, ...) {
   cli::cli_h2("LAGO budget-constrained optimization")
   cli::cli_text("Budget: {.val {x$budget}} ({x$intention}).")
-  if (!x$feasible) {
+  if (!x$feasible && !is.null(x$run_error)) {
     cli::cli_alert_warning(
-      "No reachable intervention fits this budget; increase the budget."
+      "Every run of lago_optimization() failed, so no recommendation could be made: {x$run_error}"
     )
+    return(invisible(x))
+  }
+  if (!x$feasible) {
+    # the frontier holds the reached goals, so it is empty when none was reached
+    if (NROW(x$frontier) == 0L) {
+      cli::cli_alert_warning(
+        "No outcome goal in the searched range was reachable, so no budget would help."
+      )
+    } else {
+      cli::cli_alert_warning(
+        "No reachable intervention fits this budget; increase the budget."
+      )
+    }
     return(invisible(x))
   }
 
@@ -430,9 +563,10 @@ print.lago_budget <- function(x, ...) {
   cli::cli_text("Cost: {.val {x$rec_int_cost}} (of {.val {x$budget}}).")
   cli::cli_text("Estimated outcome: {.val {x$est_outcome}}.")
   if (!x$binding) {
-    cli::cli_alert_info(paste(
-      "The budget did not bind: the whole reachable outcome range fits it,",
-      "so this is the maximum reachable outcome."
+    best <- if (identical(x$intention, "minimize")) "minimum" else "maximum"
+    cli::cli_alert_info(paste0(
+      "The budget did not bind: the whole reachable outcome range fits it, ",
+      "so this is the ", best, " reachable outcome."
     ))
   }
   invisible(x)

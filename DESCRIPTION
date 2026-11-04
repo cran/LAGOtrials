@@ -1,7 +1,7 @@
 Package: LAGOtrials
 Type: Package
 Title: Learn-as-You-Go Adaptive Trial Optimization
-Version: 1.1.0
+Version: 1.1.1
 Authors@R: c(
     person("Ante", "Bing", email = "abing@bu.edu", role = c("aut", "cre")),
     person("Minh", "Bui", role = "aut"),
@@ -40,7 +40,7 @@ Depends: R (>= 2.10)
 Config/roxygen2/version: 8.0.0
 Language: en-US
 NeedsCompilation: yes
-Packaged: 2026-10-14 21:28:13 UTC; antebing
+Packaged: 2026-11-03 21:32:39 UTC; antebing
 Author: Ante Bing [aut, cre],
   Minh Bui [aut],
   Jingyu Cui [aut],
@@ -48,4 +48,4 @@ Author: Ante Bing [aut, cre],
     inst/js/d3.v7.min.js)
 Maintainer: Ante Bing <abing@bu.edu>
 Repository: CRAN
-Date/Publication: 2026-10-24 09:10:02 UTC
+Date/Publication: 2026-11-04 23:20:16 UTC

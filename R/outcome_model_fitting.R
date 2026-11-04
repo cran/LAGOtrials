@@ -58,16 +58,11 @@ outcome_model_fitting <- function(
       "least two ", term, "s"
     )
   }
-  # center level data always fits center effects, so turning them off is no remedy
   turn_off <- function(term) {
-    if (term == "center" && input_data_structure == "center_level") {
-      ""
-    } else {
-      paste0(
-        ", or set include_", if (term == "center") "center" else "time",
-        "_effects = FALSE"
-      )
-    }
+    paste0(
+      ", or set include_", if (term == "center") "center" else "time",
+      "_effects = FALSE"
+    )
   }
   no_usable_row <- paste0(
     "No row has every model variable and its glm weight (center_sample_size ",
@@ -157,6 +152,27 @@ outcome_model_fitting <- function(
       "' has one. Fill in the missing values", turn_off(term), "."
     ))
   }
+  # A center or period whose usable rows all have zero weight has a dummy glm()
+  # cannot estimate. Its rows add nothing to the fit, so they are left out as rows
+  # with a missing weight are, and the center is left out of the average.
+  if (!is.null(weights) && !is.null(frame)) {
+    for (term in effects) {
+      # judged on the rows glm() keeps, as the check above is
+      kept <- droplevels(as.factor(frame[[term]]))
+      kept_weights <- frame[["(weights)"]]
+      positive <- tapply(kept_weights > 0, kept, any)
+      empty <- names(positive)[!positive %in% TRUE]
+      if (length(empty) == 0) next
+      weights[as.character(data[[term]]) %in% empty] <- NA
+      warning(paste0(
+        "The ", term, "(s) ", paste0("'", empty, "'", collapse = ", "),
+        " have no usable row with a positive glm weight (center_sample_size for ",
+        "center level data), so they add nothing to the outcome model and are ",
+        "left out of it."
+      ), call. = FALSE)
+    }
+  }
+
   # Categorical predictors use the first level as their reference.
   predictors <- all.vars(stats::delete.response(stats::terms(formula)))
   categorical_predictors <- Filter(function(term) {
@@ -169,6 +185,9 @@ outcome_model_fitting <- function(
       categorical_predictors
     )
   }
+  # na.pass keeps a row with a missing value and na.fail stops on it, and glm() then fails
+  refuse_unusable_na_action(fit_glm(formula, method = "model.frame", na.action = stats::na.pass))
+
   # capture any warnings glm() emits during fitting (e.g. "fitted
   # probabilities numerically 0 or 1 occurred", which signals separation) so
   # they can be surfaced as fit diagnostics instead of being swallowed. The
@@ -188,6 +207,9 @@ outcome_model_fitting <- function(
       invokeRestart("muffleWarning")
     }
   )
+
+  # coefficients are read by name, so two with the same name cannot be told apart
+  refuse_duplicate_coef_names(model)
 
   # if model did not converge, stop the function
   if (!model$converged) {
@@ -268,10 +290,22 @@ outcome_model_fitting <- function(
   # intended. Warn, naming the covariate, and let the optimization continue, in
   # keeping with the other non-fatal fit diagnostics below.
   if (!is.null(additional_covariates)) {
-    dropped_covariates <- Filter(function(covariate) {
+    na_share <- vapply(additional_covariates, function(covariate) {
       covariate_coefs <- predictor_coef_names(covariate, coef_mapping)
-      any(is.na(all_coefs[covariate_coefs]))
-    }, additional_covariates)
+      mean(is.na(all_coefs[covariate_coefs]))
+    }, numeric(1))
+    dropped_covariates <- additional_covariates[na_share == 1]
+    partly_dropped <- additional_covariates[na_share > 0 & na_share < 1]
+    if (length(partly_dropped) > 0) {
+      warning(paste0(
+        "Some levels of the additional covariate(s) ",
+        paste(partly_dropped, collapse = ", "),
+        " could not be estimated by glm() (their coefficient(s) are NA), so ",
+        "those levels are left out of the fit. This usually means they are ",
+        "collinear with other predictors. If that is not intended, drop or ",
+        "combine the covariate(s)."
+      ))
+    }
     if (length(dropped_covariates) > 0) {
       warning(paste0(
         "The additional covariate(s) ",
@@ -400,4 +434,64 @@ diagnose_model_fit <- function(model,
   }
 
   invisible(NULL)
+}
+
+# Refuse a fit where two coefficients share a name. glm() names a dummy by
+# joining the column name and the level, so a level labeled with the text NA
+# and an explicit NA level (as from addNA()) both become, for example, centerNA,
+# and a factor visit with level 2 collides with a numeric column visit2. The
+# package reads coefficients by name, which then picks the wrong one.
+refuse_duplicate_coef_names <- function(model) {
+  names <- names(stats::coef(model))
+  duplicated_names <- unique(names[duplicated(names)])
+  if (length(duplicated_names) == 0) {
+    return(invisible(NULL))
+  }
+  mapping <- term_coef_names(model)
+  columns <- names(Filter(function(coefs) any(coefs %in% duplicated_names), mapping))
+  stop(paste0(
+    "The outcome model gives more than one coefficient the ",
+    if (length(duplicated_names) == 1) "name " else "names ",
+    paste(duplicated_names, collapse = ", "),
+    if (length(columns) > 0) {
+      paste0(
+        ", from the ", if (length(columns) == 1) "column " else "columns ",
+        paste(columns, collapse = ", ")
+      )
+    },
+    ". glm() names a factor coefficient by joining the column name and the ",
+    "level, so the package cannot tell these coefficients apart. This happens ",
+    "when a column has both a level labeled with the text NA and an explicit NA ",
+    "level (as from addNA()), or when a column name is another column's name ",
+    "followed by one of its levels. Rename one of those levels or columns."
+  ))
+}
+
+# Refuse a global na.action of na.pass or na.fail when a model row has a
+# missing value. glm() fails on such a row with an error that does not name
+# the option, while na.omit and na.exclude drop it.
+refuse_unusable_na_action <- function(frame) {
+  action <- getOption("na.action")
+  name <- if (is.character(action) && length(action) == 1) {
+    action
+  } else if (identical(action, stats::na.pass)) {
+    "na.pass"
+  } else if (identical(action, stats::na.fail)) {
+    "na.fail"
+  }
+  if (is.null(name) || !name %in% c("na.pass", "na.fail")) {
+    return(invisible(NULL))
+  }
+  n_missing <- sum(!stats::complete.cases(frame))
+  if (n_missing == 0) {
+    return(invisible(NULL))
+  }
+  stop(paste0(
+    "The global option na.action is ", name, ", but ", n_missing,
+    if (n_missing == 1) " row has" else " rows have", " a missing value in a ",
+    "model variable or its glm weight. The outcome model needs ",
+    if (n_missing == 1) "that row" else "those rows",
+    " dropped, so set options(na.action = \"na.omit\") or ",
+    "options(na.action = \"na.exclude\"), or fill in the missing values."
+  ))
 }

@@ -62,6 +62,7 @@ report_json <- NULL
 if (have_jsonlite) {
   report_data <- list(
     components = I(as.character(plot_components)),
+    confidence_level = LAGOtrials:::.lago_confidence_label(x),
     rec_int = I(as.numeric(x$rec_int)),
     rec_int_cost = as.numeric(x$rec_int_cost),
     cs = x$cs,
@@ -167,11 +168,11 @@ cat("## Outcome model fit\n")
 ```
 
 ```{r model, eval=!is.null(x$model)}
-# the fitted outcome model carried on the object, shown as its coefficient
-# table (same as summary(x$model) in the console summary()).
+# each coefficient with the standard error the intervals use, as in the
+# console summary()
 knitr::kable(
-  stats::coef(summary(x$model)),
-  caption = "Outcome model coefficients"
+  format(LAGOtrials:::lago_coef_table(x), digits = 4),
+  caption = paste("Outcome model coefficients.", LAGOtrials:::lago_se_note(x))
 )
 ```
 

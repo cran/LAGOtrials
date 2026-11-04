@@ -31,11 +31,11 @@
   }
 
   # --- outcome model fit: family/link/effects appear in the inputs recap; here
-  # we print the fitted-model coefficient table the way the old output did
-  # (print(summary(model))). Carried on the object as $model.
+  # each coefficient is shown with the standard error the intervals use.
   if (!is.null(x$model)) {
     cli::cli_h3("{accent('Outcome model fit')}")
-    print(summary(x$model))
+    print(format(lago_coef_table(x), digits = 4))
+    cli::cli_text(lago_se_note(x))
   }
 
   # --- overall intervention-effect test (or the guidance shown when no valid
@@ -70,21 +70,23 @@
   # here (gated on the field) so it still appears when the field is present but
   # no confidence set was found (cs NULL).
   cli::cli_h3("{accent('Confidence set')}")
-  if (is.null(x$confidence_set_size_percentage)) {
+  if (is.null(x$confidence_set_size_percentage) && isTRUE(x$shrinking_method_used)) {
+    cli::cli_text("Not computed: the goal could not be reached, so the shrinking method was used and no confidence set is computed.")
+  } else if (is.null(x$confidence_set_size_percentage)) {
     # confidence set was not requested (include_confidence_set = FALSE).
     cli::cli_text(
       "Not computed (set include_confidence_set = TRUE to compute it)."
     )
   } else {
+    level <- .lago_confidence_label(x)
     cli::cli_text(
-      "95% confidence set size: {round(100 * x$confidence_set_size_percentage, 2)}% of the grid"
+      "{level} confidence set size: {round(100 * x$confidence_set_size_percentage, 2)}% of the grid"
     )
     if (!is.null(blocks$confidence_set) && !is.null(x$cs)) {
       # render the non-size rows (cost IQR) verbatim from the shared block.
-      iqr_rows <- grep(
-        "^95% confidence set size", blocks$confidence_set$rows,
-        value = TRUE, invert = TRUE
-      )
+      iqr_rows <- blocks$confidence_set$rows[
+        !startsWith(blocks$confidence_set$rows, paste(level, "confidence set size"))
+      ]
       for (row in iqr_rows) cli::cli_text(row)
       cli::cli_text("First rows of the confidence set (use $cs for all):")
       print(utils::head(x$cs))
@@ -105,9 +107,9 @@
 #' model family/link and fixed effects, goals, costs and bounds), the fitted
 #' outcome-model coefficient table, the overall intervention-effect test, the
 #' recommended intervention with its cost and the estimated outcome (and its
-#' 95\% confidence interval), and the confidence set (size, cost IQR, and first
-#' rows). Everything is shown on the console so results can be read without
-#' further calls. [summary.lago()] renders the same output.
+#' confidence interval, 95\% by default), and the confidence set (size, cost
+#' IQR, and first rows). Everything is shown on the console so results can be
+#' read without further calls. [summary.lago()] renders the same output.
 #'
 #' @param x A "lago" object returned by [lago_optimization()].
 #' @param ... Ignored.
@@ -187,7 +189,7 @@ summary.lago <- function(object, ...) {
 
 #' Plot a LAGO optimization result
 #'
-#' @description Visualizes the 95\% confidence set. For a two-component
+#' @description Visualizes the confidence set, 95\% by default. For a two-component
 #' intervention it plots the grid points in the confidence set with the
 #' recommended intervention highlighted; for a single component it plots the
 #' confidence interval bounds against the dose. A non-empty confidence set is
@@ -237,8 +239,16 @@ summary.lago <- function(object, ...) {
 plot.lago <- function(x, ...) {
   if (is.null(x$cs)) {
     message(
-      "No confidence set to plot. Re-run lago_optimization() with ",
-      "include_confidence_set = TRUE."
+      if (isTRUE(x$shrinking_method_used)) {
+        "No confidence set to plot: the goal could not be reached, so the shrinking method was used and no confidence set is computed."
+      } else if (!is.null(x$confidence_set_size_percentage)) {
+        "No confidence set to plot: no grid point is in the confidence set."
+      } else {
+        paste(
+          "No confidence set to plot. Re-run lago_optimization() with",
+          "include_confidence_set = TRUE."
+        )
+      }
     )
     return(invisible(NULL))
   }
@@ -264,7 +274,7 @@ plot.lago <- function(x, ...) {
         color = "#cc3300", size = 4, shape = 18
       ) +
       ggplot2::labs(
-        title = "95% confidence set",
+        title = paste(.lago_confidence_label(x), "confidence set"),
         subtitle = "Red diamond: recommended intervention",
         x = comps[1], y = comps[2]
       ) +
@@ -289,7 +299,7 @@ plot.lago <- function(x, ...) {
         xintercept = x$rec_int[1], color = "#cc3300", linetype = "dashed"
       ) +
       ggplot2::labs(
-        title = "95% confidence set",
+        title = paste(.lago_confidence_label(x), "confidence set"),
         subtitle = "Dashed line: recommended intervention",
         x = comps[1], y = "Outcome CI"
       ) +

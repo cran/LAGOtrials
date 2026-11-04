@@ -12,6 +12,9 @@
 #' @param center_weights_for_outcome_goal A numeric vector. Specifies the
 #' weights that will be used for calculating recommended interventions that
 #' satisfy the outcome goal for an (weighted) average center.
+#' There is one weight per center the fitted model has, in the order of its
+#' center levels (\code{fitted_model$xlevels$center}), so the first weight is
+#' for the reference center.
 #' The weights need to sum up to 1, and must all be non-negative and finite.
 #' A weight of 0 is allowed and excludes that center from the average. Only
 #' used, and only checked, when include_center_effects is TRUE. A vector whose
@@ -72,9 +75,10 @@
 #' center_characteristics.
 #' @param confidence_set_alpha A numeric value. The type I error considered in
 #' the confidence set calculations.
-#' @param cluster_id A list or NULL. Specifies the columns of data that will be
-#' used as clustering effects when the "outcome_type" is continuous, with one
-#' entry per fitted row.
+#' @param cluster_id A list of one or two vectors, a single vector, or NULL.
+#' Specifies the columns of data that will be used as clustering effects when
+#' the "outcome_type" is continuous, with one entry per fitted row. [lago_optimization()] leaves it NULL, since its fixed
+#' center and time effects already model the centers and periods.
 #' @param cost_list_of_vectors A list of numeric vectors. The cost vectors
 #' used in the LAGO optimization.
 #' @param rec_int A numeric vector, the recommended interventions calculated
@@ -99,7 +103,11 @@
 #'     lago_optimization() now warns when it does, so it is flagged rather than
 #'     silent, and the interval is still reported as computed for the same
 #'     reason as before. Not confined for a continuous outcome either, whose
-#'     range is not knowable here. NULL when that interval is not computable>,
+#'     range is not knowable here. The exception, for both outcome types, is
+#'     the weighted average center on the logit link, whose estimate is the
+#'     weighted mean of the centers' probabilities: its interval is the delta
+#'     method interval of that mean and is confined to [0, 1]. NULL when that
+#'     interval is not computable>,
 #'   cs = <data.frame of the grid interventions whose confidence interval
 #'     covers the outcome goal, with their interval bounds and cost. rec_int is
 #'     never one of its rows, and need not be a grid intervention at all.
@@ -285,12 +293,17 @@ get_confidence_set <- function(
   # Create a list to store sequences for each component
   sequences <- list()
   # Generate sequences for each intervention component
+  # each grid includes its upper bound, even when the step does not divide the
+  # range, as the optimizer's grid does
   for (i in seq_along(intervention_lower_bounds)) {
-    sequences[[i]] <- seq(
+    grid <- seq(
       from = intervention_lower_bounds[i],
       to = intervention_upper_bounds[i],
       by = confidence_set_grid_step_size[i]
     )
+    up <- intervention_upper_bounds[i]
+    if (up - grid[length(grid)] > 1e-8 * max(1, abs(up))) grid <- c(grid, up)
+    sequences[[i]] <- grid
   }
   # expand grid
   grid_x <- expand.grid(sequences)
@@ -450,7 +463,15 @@ get_confidence_set <- function(
     # value that does not occur in the data, so the reported outcome and
     # interval are an extrapolation. Warn about that, once, naming each such
     # covariate and its range. Diagnostic only: no assembled value is changed.
-    warn_covariates_held_off_support(additional_covariates, predictors_data)
+    # a covariate glm() could not estimate at all is left out of the
+    # prediction, so it is not held at any value
+    model_coef_values <- coef(fitted_model)
+    names(model_coef_values) <- gsub("`", "", names(model_coef_values))
+    estimated <- Filter(function(covariate) {
+      covariate_coefs <- gsub("`", "", predictor_coef_names(covariate, coef_mapping))
+      !all(is.na(model_coef_values[covariate_coefs]))
+    }, additional_covariates)
+    warn_covariates_held_off_support(estimated, predictors_data)
     # one column per coefficient a covariate expands into, not one column per
     # covariate: a factor or character covariate is one coefficient per
     # non-reference level, so it needs that many columns. Every column is 0,
@@ -596,9 +617,43 @@ get_confidence_set <- function(
     ))
   }
   model_coefs <- model_coefs[coef_positions]
+  # an additional covariate glm() could not estimate (NA) adds nothing to the
+  # fit, so its column is left out, as predict() leaves it out. Any other NA
+  # coefficient is kept here and refused below, since it makes every interval NA.
+  covariate_keys <- gsub("`", "", unlist(lapply(
+    additional_covariates, predictor_coef_names, coef_mapping = coef_mapping
+  )))
+  aliased <- is.na(model_coefs) & column_keys %in% covariate_keys
+  aliased_keys <- column_keys[aliased]
+  if (any(aliased)) {
+    new_data <- new_data[, !aliased, drop = FALSE]
+    model_coefs <- model_coefs[!aliased]
+    coef_positions <- coef_positions[!aliased]
+    column_keys <- column_keys[!aliased]
+  }
+  # any other NA coefficient makes every interval NA, so it is refused
+  if (anyNA(model_coefs)) {
+    stop(paste0(
+      "The coefficient(s) ", paste0("'", names(model_coefs)[is.na(model_coefs)], "'", collapse = ", "),
+      " of 'fitted_model' could not be estimated by glm() (they are NA), so no ",
+      "interval can be computed. They are usually collinear with other ",
+      "predictors. Refit the model without the collinear term."
+    ))
+  }
 
   # get critical value based on the given alpha value
   critical_value <- qnorm(1 - confidence_set_alpha / 2)
+
+  # On the logit link the reported outcome of a weighted average center is the
+  # weighted mean of each center's probability, see get_outcome(). That is not
+  # expit() of the weighted mean linear predictor, so the interval is built for
+  # the reported quantity itself. A single named center has weight 1 and keeps
+  # the usual interval.
+  averaged_centers <- link == "logit" && include_center_effects &&
+    sum(center_weights_for_outcome_goal > 0) > 1
+  center_columns <- if (averaged_centers) {
+    match(center_effect_names, colnames(new_data))
+  }
 
   if (outcome_type == "binary") {
     # vcov() is indexed by the same coefficient names, so reorder it the same
@@ -613,9 +668,8 @@ get_confidence_set <- function(
     # link below. Computed once so the two link branches can differ ONLY in
     # that map, the way get_outcome() is written.
     linear_predictor <- new_data %*% model_coefs
-    se_linear_predictor <- sqrt(
-      diag((new_data) %*% model_vcov %*% t(new_data))
-    )
+    # the diagonal of X V X' without forming that n by n matrix
+    se_linear_predictor <- sqrt(rowSums((new_data %*% model_vcov) * new_data))
 
     # link is either "logit" or "identity", the only links the outcome
     # machinery implements, see supported_outcome_links(). Both this and the
@@ -629,7 +683,14 @@ get_confidence_set <- function(
     # point estimate the same run reported. The point estimate was always right,
     # since get_outcome() has keyed on the link all along; only the interval
     # was on the wrong scale.
-    if (link == "identity") {
+    if (averaged_centers) {
+      averaged <- weighted_center_probability(
+        new_data, model_coefs, model_vcov, center_columns,
+        center_weights_for_outcome_goal
+      )
+      pred_all <- averaged$estimate
+      se_pred_all <- averaged$se
+    } else if (link == "identity") {
       # the outcome IS the linear predictor, so the interval is already on the
       # outcome scale and the delta-method factor is the derivative of the
       # identity map, i.e. 1.
@@ -744,6 +805,10 @@ get_confidence_set <- function(
     # and is what this package has always reported for a binary outcome.
     # Changing that would move every binary logit number, which is not what is
     # wrong with either branch.
+    #
+    # The weighted average center on the logit link is the exception. Its
+    # interval is the delta method interval of the weighted mean probability,
+    # built by weighted_center_probability() and confined to [0, 1].
 
     # define the function to manually calculate var-cov matrix
     get_vcov <- function(predictors_data,
@@ -859,6 +924,7 @@ get_confidence_set <- function(
       }
 
       X <- prepare_design_matrix(predictors_data)
+      X <- X[, !gsub("`", "", colnames(X)) %in% aliased_keys, drop = FALSE]
       n <- nrow(X)
       n_params <- ncol(X)
       fitted_values <- model$fitted.values
@@ -886,11 +952,16 @@ get_confidence_set <- function(
       # one-way and the two-way paths pass through. The non-clustered path has
       # no cluster_id and is not reached (cluster_ids is NULL there).
       if (!is.null(cluster_ids)) {
-        cluster_vectors <- if (is.list(cluster_ids)) {
-          cluster_ids
-        } else {
-          list(cluster_ids)
+        # one clustering vector may be given on its own, and at most two are
+        # supported
+        if (!is.list(cluster_ids)) cluster_ids <- list(cluster_ids)
+        if (length(cluster_ids) > 2) {
+          stop(paste0(
+            "cluster_id can hold at most two clustering vectors, but it has ",
+            length(cluster_ids), "."
+          ))
         }
+        cluster_vectors <- cluster_ids
         for (cid in cluster_vectors) {
           if (anyNA(cid)) {
             stop(paste0(
@@ -924,45 +995,8 @@ get_confidence_set <- function(
       unit_weights <- all(prior_weights == 1)
 
       if (is.null(cluster_ids)) {
-        # Non-clustered case
-        # no fixed center effects or fixed time effects
-        if (link == "identity") {
-          positive <- prior_weights > 0
-          residual_df <- sum(positive) - n_params
-          if (residual_df <= 0) {
-            stop(paste0(
-              "Continuous identity covariance requires positive residual ",
-              "degrees of freedom among positive weight rows."
-            ))
-          }
-          if (unit_weights) {
-            residuals <- outcome_data - fitted_values
-            sigma2 <- sum(residuals^2) / (n - n_params)
-            bread <- solve(t(X) %*% X)
-          } else {
-            X_positive <- X[positive, , drop = FALSE]
-            residuals <- outcome_data[positive] - fitted_values[positive]
-            sigma2 <- sum(prior_weights[positive] * residuals^2) / residual_df
-            bread <- solve(t(X_positive) %*% (prior_weights[positive] * X_positive))
-          }
-          vcov_matrix <- bread * sigma2
-        } else {
-          # logistic-like approach
-          # no fixed center effects or fixed time effects.
-          # The compiled kernel does ONLY the per-observation accumulation of
-          # the HC0 form: J = sum_i (ddb_i ddb_i^T)/n and
-          # V = sum_i (ddb_i (y_i - p_i)^2 ddb_i^T)/n. As in the clustered path,
-          # solve() and the final bread %*% V %*% t(bread) stay in R so the
-          # inversion is byte-for-byte identical and a singular J errors here
-          # exactly as it did before.
-          acc <- sandwich_hc0_logit_accumulate(
-            X, fitted_values, outcome_data,
-            prior_weights = if (unit_weights) NULL else prior_weights
-          )
-
-          bread <- solve(acc$J)
-          vcov_matrix <- (bread %*% acc$V %*% t(bread)) / n
-        }
+        # Non-clustered case, shared with the coefficient table
+        vcov_matrix <- continuous_vcov(X, model, outcome_data, link)
       } else if (length(cluster_ids) == 1) {
         # Single clustering
         cluster_id <- if (is.list(cluster_ids)) cluster_ids[[1]] else cluster_ids
@@ -1101,7 +1135,14 @@ get_confidence_set <- function(
     std_er_all <- suppressWarnings({
       sqrt(rowSums((new_data %*% vcov_matrix) * new_data))
     })
-    if (any(is.nan(std_er_all))) {
+    averaged <- if (averaged_centers) {
+      weighted_center_probability(
+        new_data, as.matrix(model_coefs), vcov_matrix, center_columns,
+        center_weights_for_outcome_goal
+      )
+    }
+    # warn about the standard errors the interval actually uses
+    if (any(is.nan(if (averaged_centers) averaged$se else std_er_all))) {
       warning(paste0(
         "Warning: High uncertainty for the confidence set,",
         " please consider checking for multicollinearity or",
@@ -1113,7 +1154,14 @@ get_confidence_set <- function(
     lb_prob_all <- pred_all - critical_value * std_er_all
     ub_prob_all <- pred_all + critical_value * std_er_all
 
-    if (link == "identity") {
+    if (averaged_centers) {
+      # the delta method interval of the weighted mean probability, confined
+      # to [0, 1] in what is reported as the binary branch does
+      ci_prob_all <- cbind(
+        averaged$estimate - critical_value * averaged$se,
+        averaged$estimate + critical_value * averaged$se
+      )
+    } else if (link == "identity") {
       # For identity link, predictions are on the correct scale already.
       #
       # NOT clamped to [0, 1], unlike the binary branch above, because for a
@@ -1136,8 +1184,13 @@ get_confidence_set <- function(
       ci_prob_all <- expit(cbind(lb_prob_all, ub_prob_all))
     }
     # a continuous outcome has no range to confine a bound to, so what is
-    # reported is what was computed. See the note above.
-    reported_ci_prob_all <- ci_prob_all
+    # reported is what was computed. See the note above. The averaged logit
+    # interval is of a probability, so it is confined like the binary one.
+    reported_ci_prob_all <- if (averaged_centers) {
+      pmin(pmax(ci_prob_all, 0), 1)
+    } else {
+      ci_prob_all
+    }
   } else {
     # ci_prob_all is assigned in the two branches above and read by the shared
     # code below, so an unrecognised outcome type would reach that code with it
@@ -1173,8 +1226,8 @@ get_confidence_set <- function(
   # rec_int inside the confidence set. NULL when it could not be computed.
   rec_int_ci <- if (valid_rows[1]) {
     c(
-      lower = round(reported_ci_prob_all[1, 1], 3),
-      upper = round(reported_ci_prob_all[1, 2], 3)
+      lower = round_interval_bound(unname(reported_ci_prob_all[1, 1])),
+      upper = round_interval_bound(unname(reported_ci_prob_all[1, 2]))
     )
   } else {
     NULL
@@ -1246,17 +1299,21 @@ get_confidence_set <- function(
   # cs_row_indices are grid_x row numbers, and ci_prob_all is indexed by the
   # same row numbers, so the bounds line up with the cs rows they belong to.
   cs_output_names <- names(cs)
-  ci_lower_bound <- round(reported_ci_prob_all[cs_row_indices, 1], 3)
-  ci_upper_bound <- round(reported_ci_prob_all[cs_row_indices, 2], 3)
+  ci_lower_bound <- round_interval_bound(reported_ci_prob_all[cs_row_indices, 1])
+  ci_upper_bound <- round_interval_bound(reported_ci_prob_all[cs_row_indices, 2])
 
   cs <- cbind(
     cs,
     ci_lower_bound,
     ci_upper_bound
   )
+  # 2 decimals, or 6 significant digits when that keeps more, so a cost in
+  # small units keeps its precision
+  cost <- row_costs$total_cost
+  row_costs$total_cost <- ifelse(abs(cost) >= 1e4, round(cost, 2), signif(cost, 6))
   cs <- cbind(
     cs,
-    round(row_costs, 2)
+    row_costs
   )
   names(cs) <- c(
     cs_output_names,
@@ -1270,6 +1327,12 @@ get_confidence_set <- function(
     rec_int_ci = rec_int_ci,
     cs = cs
   ))
+}
+
+# An interval bound to 3 decimals, or to 4 significant digits when it is below
+# 0.1, so a rare outcome or one in small units keeps its digits.
+round_interval_bound <- function(x) {
+  ifelse(abs(x) >= 0.1 | !is.finite(x), round(x, 3), signif(x, 4))
 }
 
 # the coefficient names glm() gave each term of a fitted model, as a list whose
@@ -1688,8 +1751,8 @@ time_effect_indicator <- function(model, time_effect_names, period_value) {
       "periods the outcome model was fitted on, which are ",
       paste(period_levels, collapse = ", "),
       ". It must be a period with a row the outcome model could use (one with ",
-      "every model variable and its glm weight observed). Pick another period, ",
-      "or fill in the missing values."
+      "every model variable observed and a positive glm weight). Pick another ",
+      "period, or fill in the missing values."
     ))
   }
   indicator <- rep(0, length(time_effect_names))
@@ -1709,4 +1772,29 @@ time_effect_indicator <- function(model, time_effect_names, period_value) {
     "coefficient(s) are ", paste(time_effect_names, collapse = ", "),
     ", plus the reference period, which has no coefficient of its own."
   ))
+}
+
+# The weighted mean over centers of the probability at each row of new_data, and
+# its delta method standard error. Each center's row has its own center dummy
+# set to 1 (none for the reference center) and the other center dummies set to
+# 0. The gradient of sum(w * p) is sum(w * p * (1 - p) * x).
+weighted_center_probability <- function(new_data, coefs, vcov_matrix,
+                                        center_columns, weights) {
+  design <- as.matrix(new_data)
+  design[, center_columns] <- 0
+  estimate <- numeric(nrow(design))
+  gradient <- matrix(0, nrow(design), ncol(design))
+  for (center in seq_along(weights)) {
+    if (weights[center] == 0) next
+    center_design <- design
+    if (center > 1) center_design[, center_columns[center - 1]] <- 1
+    p <- rje::expit(drop(center_design %*% coefs))
+    estimate <- estimate + weights[center] * p
+    gradient <- gradient + weights[center] * p * (1 - p) * center_design
+  }
+  # a negative variance, possible with two way clustering, gives NaN so the row is dropped
+  list(
+    estimate = estimate,
+    se = suppressWarnings(sqrt(rowSums((gradient %*% vcov_matrix) * gradient)))
+  )
 }

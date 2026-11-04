@@ -18,8 +18,8 @@ row per intervention component, holding the point each restart converged to.}
 
 \item{costs}{A numeric vector, one entry per column of restart_points, with
 the cost that restart converged to. NA marks a restart whose optimization
-failed. Not every entry may be NA: the caller refuses that case with its own
-message before calling this.}
+failed. Not every entry may be NA: when every restart fails, the caller adds
+the max-outcome point and its cost before calling this.}
 
 \item{lower_bounds}{A numeric vector. The lower bounds of the intervention
 components.}
@@ -46,9 +46,10 @@ recomputation are one decision and are deliberately kept together: each
 step's correctness depends on the one before it.
 
 costs holds the cost each restart converged to, so the best restart is the
-cheapest one. Every restart satisfies the outcome constraint, which
-NlcOptim::solnl() enforces through confun, so cost is the only thing to
-choose on among the ones that are actually implementable.
+cheapest one. A restart that does not reach the outcome goal has a cost of
+NA here, since NlcOptim::solnl() can stop short of its constraint, so cost
+is the only thing to choose on among the ones that are actually
+implementable.
 
 solnl() treats the box as a soft constraint and will step a little outside it
 to buy a lower objective, so the cheapest restart is systematically the one
