@@ -1,7 +1,7 @@
 Package: LAGOtrials
 Type: Package
 Title: Learn-as-You-Go Adaptive Trial Optimization
-Version: 1.1.1
+Version: 1.2.0
 Authors@R: c(
     person("Ante", "Bing", email = "abing@bu.edu", role = c("aut", "cre")),
     person("Minh", "Bui", role = "aut"),
@@ -30,7 +30,8 @@ URL: https://correspondmerchant.github.io/LAGO-R-Package/,
 BugReports: https://github.com/correspondMerchant/LAGO-R-Package/issues
 Encoding: UTF-8
 LazyData: true
-Imports: rje, NlcOptim, cli, bslib, shiny, ggplot2, shinyjs, Rcpp
+Imports: rje, NlcOptim, cli, bslib (>= 0.7.0), shiny (>= 1.8.1),
+        htmltools, ggplot2, shinyjs, Rcpp, later
 LinkingTo: Rcpp
 Suggests: testthat (>= 3.0.0), tibble, knitr, rmarkdown, jsonlite,
         spelling
@@ -40,7 +41,7 @@ Depends: R (>= 2.10)
 Config/roxygen2/version: 8.0.0
 Language: en-US
 NeedsCompilation: yes
-Packaged: 2026-11-03 21:32:39 UTC; antebing
+Packaged: 2026-11-10 16:19:45 UTC; antebing
 Author: Ante Bing [aut, cre],
   Minh Bui [aut],
   Jingyu Cui [aut],
@@ -48,4 +49,4 @@ Author: Ante Bing [aut, cre],
     inst/js/d3.v7.min.js)
 Maintainer: Ante Bing <abing@bu.edu>
 Repository: CRAN
-Date/Publication: 2026-11-04 23:20:16 UTC
+Date/Publication: 2026-11-11 07:30:18 UTC
