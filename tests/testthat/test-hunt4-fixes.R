@@ -255,8 +255,8 @@ test_that("the sweep summary pairs each cost with its own value", {
   s <- hunt4_quiet(lago_sensitivity(r, parameter = "outcome_goal", values = c(40, 35, 30)))
   printed <- paste(cli::cli_fmt(utils::capture.output(print(s))), collapse = " ")
   printed <- paste(c(printed, cli::cli_fmt(print(s))), collapse = " ")
-  low <- format(s$rec_int_cost[s$value == 30])
-  high <- format(s$rec_int_cost[s$value == 40])
+  low <- .lago_num_text(.lago_fmt_cost(s$rec_int_cost[s$value == 30]))
+  high <- .lago_num_text(.lago_fmt_cost(s$rec_int_cost[s$value == 40]))
   expect_match(printed, paste0(low, " at outcome_goal = 30"), fixed = TRUE)
   expect_match(printed, paste0(high, " at outcome_goal = 40"), fixed = TRUE)
 })
@@ -328,7 +328,7 @@ test_that("a budget below the cheapest reachable cost says to increase it", {
   expect_false(b$feasible)
   expect_gt(nrow(b$frontier), 0)
   printed <- paste(cli::cli_fmt(print(b)), collapse = " ")
-  expect_match(printed, "increase the budget", fixed = TRUE)
+  expect_match(printed, "Increase the budget", fixed = TRUE)
 })
 
 test_that("a component named like a budget search column is refused", {

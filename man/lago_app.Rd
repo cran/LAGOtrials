@@ -7,67 +7,121 @@
 lago_app(data = NULL, launch.browser = interactive(), port = NULL)
 }
 \arguments{
-\item{data}{A data.frame to start with, or `NULL` to start with the
-bundled `BB_data` example.}
+\item{data}{A data.frame to start with, a \code{lago} result of
+\code{\link[=lago_optimization]{lago_optimization()}} to start from its data and settings, or \code{NULL} to
+start with the bundled \code{BB_data} example.}
 
 \item{launch.browser}{Whether to open the app in your web browser. By default
 it opens in an interactive session.}
 
-\item{port}{The port to listen on, or `NULL` for a free one.}
+\item{port}{The port to listen on, or \code{NULL} for a free one.}
 }
 \value{
-Invisibly, when you click **Done** or close the browser tab, a list
-  with the last `result` of [lago_optimization()] (or `NULL` if nothing was
-  run), its R `code` as a character vector, and the `arguments` it was
-  called with. The same list is stored in the `lago_app_result` option.
+Invisibly, when you click \strong{Done} or close the browser tab, a list
+with the last \code{result} of \code{\link[=lago_optimization]{lago_optimization()}} for the settings in the
+app (or \code{NULL} if nothing was run since a reset, a new dataset or loaded
+settings, or the last run failed), the last \code{sensitivity} of
+\code{\link[=lago_sensitivity]{lago_sensitivity()}} and \code{budget} of \code{\link[=lago_budget]{lago_budget()}} run from it (or \code{NULL}), the R \code{code} of all of them as a
+character vector, and the \code{arguments} of the optimization. The same list
+is stored in the \code{lago_app_result} option.
 }
 \description{
 Opens a Shiny app in your web browser that runs the whole LAGO optimization
 without writing R code. You load a dataset, choose the outcome and the goal,
 choose the intervention components with their bounds and costs, and say how
 the model accounts for centers and time. The app then finds the recommended
-intervention with [lago_optimization()] and shows the result, the confidence
-set and the R code that reproduces the run.
+intervention with \code{\link[=lago_optimization]{lago_optimization()}} and shows the result, the confidence
+set and the R code that reproduces the run. From that result it can sweep
+one input with \code{\link[=lago_sensitivity]{lago_sensitivity()}}, find the best outcome for a budget with
+\code{\link[=lago_budget]{lago_budget()}}, and save a report with \code{\link[=lago_report]{lago_report()}}.
 }
 \details{
 The app runs on your own computer and is reachable only from it, at
-`127.0.0.1`. Nothing is sent over the network.
+\verb{127.0.0.1}. Nothing is sent over the network.
 
 The app has these steps.
-
-* **Data:** the `data` you pass, the bundled `BB_data`, R's `mtcars`, or a
-  CSV file you upload. Each example opens on a setup that runs as is.
-* **Outcome and goal:** `outcome_name`, `outcome_type`, `outcome_goal`,
-  `outcome_goal_intention`, and for a binary outcome the power goal:
-  `power_goal`, `num_centers_in_next_stage`,
-  `patients_per_center_in_next_stage`, `power_goal_approach`, `icc` and
-  `power_goal_cluster_id`. The app builds the `group` column from the
-  treatment arm column you choose.
-* **Intervention and costs:** `intervention_components`, their bounds, and
-  the costs as `unit_costs` with `default_cost_fxn_type` and
-  `unit_cost_doses`, or as `cost_list_of_vectors`. Interaction terms set
-  `include_interaction_terms` and `main_components`, and the app builds each
-  product column.
-* **Centers, time and covariates:** `center_characteristics` with their
-  values, or fixed center effects with `include_center_effects` and
-  `center_effects_optimization_values`, fixed time effects with
-  `include_time_effects` and `time_effect_optimization_value`, and
-  `additional_covariates`. The app builds the `center` and `period` columns
-  from the columns you choose.
+\itemize{
+\item \strong{Data:} the \code{data} you pass, the bundled \code{BB_data} or
+\code{main_pulesa_data}, R's \code{mtcars}, or a CSV file you upload. Each example
+opens on a setup that runs as is. Each row is one patient, or one center
+in one period with a total, which sets \code{input_data_structure}.
+\item \strong{Outcome and goal:} \code{outcome_name}, \code{outcome_type}, \code{outcome_goal},
+\code{outcome_goal_intention}, and for a binary outcome the power goal:
+\code{power_goal}, \code{num_centers_in_next_stage},
+\code{patients_per_center_in_next_stage}, \code{power_goal_approach}, \code{icc} and
+\code{power_goal_cluster_id}. The app builds the \code{group} column from the
+treatment arm column you choose. For center level data the outcome comes
+from a successes or proportion column and a total column, from which the
+app builds the \code{proportion} and \code{center_sample_size} columns. Under
+"Outcome model" are \code{glm_family}
+for a continuous outcome, \code{link}, and \code{weights} from a column you choose.
+\item \strong{Intervention and costs:} \code{intervention_components}, their bounds, and
+the costs as \code{unit_costs} with \code{default_cost_fxn_type} and
+\code{unit_cost_doses}, or as \code{cost_list_of_vectors}. The "Shape the costs
+visually" button opens the cost designer of \code{\link[=visualize_cost]{visualize_cost()}} in a dialog,
+which starts on the costs in use and puts the shaped costs in as cost
+coefficients. Interaction terms set
+\code{include_interaction_terms} and \code{main_components}, and the app builds each
+product column. Under "Confidence set" are \code{include_confidence_set},
+\code{confidence_set_alpha} as a confidence level, and
+\code{confidence_set_grid_step_size}. Under "Optimizer" are
+\code{optimization_method} and \code{optimization_grid_search_step_size}, and under
+"Previous stage" is \code{prev_recommended_interventions}.
+\item \strong{Centers, time and covariates:} \code{center_characteristics} with their
+values, or fixed center effects with \code{include_center_effects} and
+\code{center_effects_optimization_values} or your own
+\code{center_weights_for_outcome_goal}, fixed time effects with
+\code{include_time_effects} and \code{time_effect_optimization_value}, and
+\code{additional_covariates}. The app builds the \code{center} and \code{period} columns
+from the columns you choose.
+}
 
 A step that needs attention says what to change, and the run button stays
 off until every step is ready. Warnings from the package are listed with
 the result.
+
+After a run, these tabs start from its result.
+\itemize{
+\item \strong{Results:} the recommendation, the confidence set with a CSV download,
+the outcome model, the intervention test, and the report download of
+\code{\link[=lago_report]{lago_report()}}, which needs the rmarkdown, knitr and jsonlite packages
+and pandoc.
+\item \strong{Sensitivity:} \code{\link[=lago_sensitivity]{lago_sensitivity()}} with \code{parameter} and \code{values}. It
+varies the outcome goal, a multiplier of all costs, and with a power goal
+the power goal, the centers and patients of the next stage, and the ICC.
+With time effects it varies the period. The values are even steps from a
+start to an end, or a typed list. A plot, a table and a CSV download show
+the result.
+\item \strong{Budget:} \code{\link[=lago_budget]{lago_budget()}} with \code{budget} and \code{n_grid}. The budget starts
+at the cost of the recommendation. The best outcome it buys can be put in
+as the outcome goal.
+\item \strong{R code:} the code of the run, followed by the code of the last sweep
+and budget search of that result.
+}
+
+\strong{Save settings} downloads every setting as an \code{.rds} file, without the
+data, and \strong{Load settings} puts them back on the same data. Started from a
+\code{lago} result, the app opens on the settings of its call and lists any it
+cannot show. A grid step that the call left to the package is put in as
+the step the package used, so a new run gives the same result.
+
+A column name of an uploaded file that R cannot use is changed to one it
+can, and a name with letters that are not ASCII, such as an accent, is
+changed to ASCII, so the shown code runs in any locale. Step 1 lists the
+names that changed.
 }
 \examples{
 if (interactive()) {
   out <- lago_app()
   out$result
   cat(out$code, sep = "\n")
+  # change a setting of that result and run it again
+  lago_app(out$result)
 }
 
 }
 \seealso{
-[lago_optimization()] for the function the app runs, and
-  [visualize_cost()] for the cost designer.
+\code{\link[=lago_optimization]{lago_optimization()}} for the function the app runs,
+\code{\link[=lago_sensitivity]{lago_sensitivity()}}, \code{\link[=lago_budget]{lago_budget()}} and \code{\link[=lago_report]{lago_report()}} for the tabs
+that start from its result, and \code{\link[=visualize_cost]{visualize_cost()}} for the cost designer.
 }

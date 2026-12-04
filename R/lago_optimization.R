@@ -23,6 +23,18 @@
 #' @param intervention_components A character vector. The names of the columns
 #' in the dataset that represent the intervention components.
 #' For example: c("component1", "component2").
+#' Each column can be given only once, and a column cannot also be the outcome,
+#' a center characteristic or an additional covariate.
+#' An interaction term such as "component1:component2" must also be a column
+#' of the dataset with that name, and that column must hold the product of its
+#' components, for example
+#' \code{data[["component1:component2"]] <- data$component1 * data$component2}.
+#' A column that is not that product is refused. A column saved with 4
+#' significant digits still counts as that product. So does a column saved
+#' with 3 decimals, on the rows where the product, or the median product of
+#' the column, is 0.5 or more.
+#' A component cannot be named "cost", "CI_lower_bound" or "CI_upper_bound",
+#' the names of the other columns of the confidence set.
 #' @param intervention_lower_bounds A numeric vector. Specifies the lower bounds
 #' of the intervention components.
 #' For example: for a two-component intervention package, lower bounds could be
@@ -31,6 +43,15 @@
 #' of the intervention components.
 #' For example: for a two-component intervention package, upper bounds could be
 #' c(10,20).
+#' The bounds, `unit_costs`, `unit_cost_doses`, `cost_list_of_vectors`,
+#' `prev_recommended_interventions` and the step sizes hold one value per
+#' intervention component, or per main component with interaction terms. An
+#' unnamed vector is matched to the components by position. A named one is
+#' matched by name when a name is one of the components, or when it has two
+#' or more values that all have names. Its names must then be those
+#' components, each once. Other names, such as the "95%" that
+#' \code{quantile()} gives one value, are ignored and the values are matched
+#' by position.
 #' @param outcome_goal A numeric value. Specifies the outcome goal, a desired
 #' probability or mean value.
 #' Default value without user specification: NULL.
@@ -75,10 +96,12 @@
 #' - First component: cost = 1 + 2x_1 + 3x_1^2 + 4x_1^3
 #' - Second component: cost = 4 + 6x_2
 #' - Third component: cost = 5 + 4x_3 + 3x_3^2
+#'
 #' list(c(0, 2), c(0, 6), c(0, 4)) represents:
 #' - First component: cost = 2x_1
 #' - Second component: cost = 6x_2
 #' - Third component: cost = 4x_3
+#'
 #' Default value without user specification: NULL.
 #' Please note that either the unit_costs or cost_list_of_vectors must be
 #' specified. If both are specified, the cost_list_of_vectors will be used.
@@ -100,6 +123,8 @@
 #' prior weights as relative observation weights, with zero weights excluded
 #' from covariance contributions and the identity residual degrees of freedom.
 #' See get_confidence_set() for the covariance formulas and family limits.
+#' Weights must not be negative or infinite. A row with a weight of 0 or NA
+#' is left out of the fit.
 #' A data column named weights does not replace this argument. For center
 #' level data it is ignored with a warning, since each row is weighted by its
 #' center_sample_size.
@@ -108,6 +133,8 @@
 #' Note, include_center_effects and center_characteristics cannot be used
 #' together at the same time.
 #' For example: c("characteristic1")
+#' A center characteristic cannot be named "cost", "CI_lower_bound" or
+#' "CI_upper_bound", the names of the other columns of the confidence set.
 #' @param center_characteristics_optimization_values A numeric vector. The
 #' fixed values of the center characteristics at which the recommended
 #' intervention is computed. Because the outcome model can depend on center
@@ -115,7 +142,9 @@
 #' characteristic values, i.e. the optimization answers "what is the optimal
 #' intervention for a center whose characteristics equal these values?". Must
 #' be provided when center_characteristics is used, must be numeric, and must
-#' have the same length and order as center_characteristics.
+#' have the same length and order as center_characteristics. Named values are
+#' matched to the characteristics by name instead, under the same rule as the
+#' bounds, and the names must then be the center characteristics, each once.
 #' For a categorical characteristic with two levels, use 0 for the reference
 #' level and 1 for the other level. For a logical characteristic, these values
 #' select FALSE and TRUE. Categorical characteristics with more than two levels
@@ -131,7 +160,9 @@
 #' Note, include_center_effects and center_characteristics cannot be used
 #' together at the same time.
 #' Default value without user specification (NULL): FALSE for individual level
-#' data, TRUE for center level data.
+#' data, TRUE for center level data. For center level data with
+#' center_characteristics the default is FALSE, so the characteristics are
+#' used.
 #' @param center_effects_optimization_values A character string. The name of
 #' the center of interest (one of the values of the 'center' column) that will
 #' be used for center-specific LAGO optimization. This is only used when
@@ -156,12 +187,25 @@
 #' interaction terms in the intervention components. Please make sure the
 #' interaction terms are included in "intervention_components", and they
 #' follow the correct naming scheme: "component1:component3".
+#' The dataset must have a column with that exact name that holds the product
+#' of the components, for example
+#' \code{data[["component1:component3"]] <- data$component1 * data$component3}.
+#' The model is fitted on that column and the recommendation computes the
+#' product, so a column that is not the product, within a small relative
+#' tolerance on the rows the model uses, is refused. The main components must
+#' be numeric columns of the dataset too.
 #' Default value without user specification: FALSE.
 #' @param main_components A character vector. Specifies the main intervention
 #' components in the presence of interaction terms.
 #' For example: c("component1", "component2").
-#' @param time_effect_optimization_value A numeric value. The value of the time
-#' effect that will be used for LAGO optimization.
+#' The names "cost", "CI_lower_bound" and "CI_upper_bound" are refused, as
+#' they are for intervention components.
+#' @param time_effect_optimization_value The period used for LAGO
+#' optimization, as a number or as the label of a period in the 'period'
+#' column (for example "2024-Q1", or a Date for a Date column). To select the
+#' rows with a missing period, make them an explicit level of a factor period
+#' column with \code{addNA()} and pass \code{NA_character_}. A value given
+#' while include_time_effects is FALSE is ignored with a warning.
 #' @param  center_weights_for_outcome_goal A numeric vector. Specifies the
 #' weights that will be used for calculating recommended interventions that
 #' satisfy the outcome goal for an (weighted) average center.
@@ -169,7 +213,9 @@
 #' A weight of 0 is allowed and excludes that center from the average. A center
 #' with no row where every model variable and the row's glm weight
 #' (center_sample_size for center level data) are observed is left out of the
-#' fit, so its weight must be 0. The weights follow the order of the centers:
+#' fit, so its weight must be 0. Named weights are matched to the centers by
+#' name (an explicit NA level is named "NA"), and names that are not the
+#' centers are refused. Unnamed weights follow the order of the centers:
 #' the levels of a factor column once unused levels are dropped (an explicit NA
 #' level included), and the sorted values otherwise.
 #' Default value without user specification:
@@ -194,6 +240,7 @@
 #' intervention package compositions in LAGO optimization.
 #' - Use "numerical" if you want to use gradient-based technique in LAGO
 #' optimization.
+#'
 #' Note: if optimization_grid_search_step_size is provided while this is
 #' "numerical", it is automatically switched to "grid_search" (with a message).
 #' @param optimization_grid_search_step_size A numeric vector. Specifies the
@@ -219,9 +266,19 @@
 #' Supplementary material of Nevo et al. (2021) for details).
 #' @param shrinkage_threshold A numeric value between 0 and 1. Not used, and
 #' kept so that existing calls still run. When the outcome goal is not
-#' estimated to be reachable within the bounds, the shrinkage method from
-#' Section 5.1 of the Supplementary Materials of Nevo et al. (2021) is always
-#' applied, whatever this value is.
+#' estimated to be reachable within the bounds, the shrinking method is always
+#' applied, whatever this value is. Without interaction terms it is the method
+#' of Section 5.1 of the Supplementary Materials of Nevo et al. (2021). That
+#' method solves for the coefficient each component would need at its upper
+#' bound, so its recommendation depends on where the component's 0 is: a
+#' component recorded with an offset, such as a dose with a floor, gets a
+#' different shrunk recommendation than the same component measured from 0.
+#' With
+#' interaction terms, where that method reads one component at a time, the
+#' package moves from the stage 1 intervention towards the best reachable
+#' point instead, and recommends the first point on that line that reaches an
+#' outcome between the stage 1 outcome and the best one. The closer the goal
+#' is to the best outcome, the closer that outcome is to the best one.
 #' Default value without user specification: 0.25.
 #' @param quiet A boolean. If TRUE, suppresses the progress messages, the paced
 #' delays between them, and the final printed output, which speeds up the call
@@ -246,12 +303,17 @@
 #' Default value without user specification: "unconditional".
 #' @param num_centers_in_next_stage A numeric value. Specifies the number of
 #' total centers (treatment + control) in the next stage of the trial.
+#' The power calculation splits them evenly between the two arms, so it must
+#' be at least 2. An odd number gives a warning, and each arm is planned with
+#' half the centers, such as 2.5 for 5.
 #' Default value without user specification: NULL.
 #' @param patients_per_center_in_next_stage A numeric value. Specifies
 #' the number of patients per center in the next stage of the trial.
 #' Default value without user specification: NULL.
 #' @param icc A numeric value in [0, 1), or a length-2 numeric vector
-#' c(control, treatment). Specifies the intra-cluster correlation used to
+#' c(control, treatment), matched by name when it is named
+#' c(control = , treatment = ). One value is shared by both arms, so it
+#' cannot be named. Specifies the intra-cluster correlation used to
 #' inflate the variance of the power-calculation test statistic by a design
 #' effect, so that the power goal accounts for within-center clustering.
 #' Only used when a power_goal is provided (ignored otherwise). When NULL, the
@@ -265,8 +327,9 @@
 #' design effect for the power calculation. Required when icc is non-zero. The
 #' stage-1 cluster size is the variance-appropriate (size-biased) mean
 #' sum(m_i^2) / sum(m_i) over that arm's centers, where m_i counts the center's
-#' rows with an observed outcome, and each arm must have at least two centers
-#' with an observed outcome.
+#' rows with an observed outcome (its patients, the sum of center_sample_size,
+#' for center level data), and each arm must have at least two centers with an
+#' observed outcome.
 #' Default value without user specification: NULL.
 #'
 #' @return List(
@@ -286,21 +349,24 @@
 #' to [lago_sensitivity()] to sweep one input without retyping the call.
 #'
 #' @examples
-#' # Basic case showing how to carry out the optimization with
-#' # a built-in data set. The confidence set is skipped here to keep this
-#' # example fast; the \donttest examples below show a full run with one.
+#' # Basic case with the built-in mtcars data. Treat the number of gears and
+#' # the quarter mile time as two intervention components, and find the least
+#' # costly values within the observed ranges that raise the expected miles per
+#' # gallon to 25. The confidence set uses a coarse grid of whole numbers, so
+#' # this example stays fast.
 #' lago_optimization(
-#'   data = infert,
-#'   outcome_name = "case",
-#'   outcome_type = "binary",
-#'   glm_family = "binomial",
-#'   intervention_components = c("age", "parity"),
-#'   intervention_lower_bounds = c(0, 0),
-#'   intervention_upper_bounds = c(50, 10),
-#'   cost_list_of_vectors = list(c(0, 4), c(0, 1)),
-#'   outcome_goal = 0.5,
+#'   data = mtcars,
+#'   outcome_name = "mpg",
+#'   outcome_type = "continuous",
+#'   glm_family = "gaussian",
+#'   link = "identity",
+#'   intervention_components = c("gear", "qsec"),
+#'   intervention_lower_bounds = c(3, 14),
+#'   intervention_upper_bounds = c(5, 23),
+#'   cost_list_of_vectors = list(c(0, 4), c(4, 6)),
+#'   outcome_goal = 25,
 #'   outcome_goal_intention = "maximize",
-#'   include_confidence_set = FALSE
+#'   confidence_set_grid_step_size = c(1, 1)
 #' )
 #'
 #' # Fuller examples, including the confidence-set grid search, which is
@@ -323,6 +389,9 @@
 #'   confidence_set_grid_step_size = c(1, 1)
 #' )
 #'
+#' # This goal of 0.85 is above what the data reach at the bounds, so it warns
+#' # that the goal is not achievable and uses the shrinking method, with no
+#' # confidence set.
 #' lago_optimization(
 #'   data = BB_proportions,
 #'   outcome_name = "EBP_proportions",
@@ -396,7 +465,19 @@ lago_optimization <- function(
   # it does not disturb the printed output, the documented $-accessible fields,
   # or the list's named-element set, and lets lago_sensitivity() reuse the call.
   captured_args <- mget(names(formals()))
+  # a cost type the caller did not set is not stored, so a rerun from the
+  # result does not show the note that a cost list overrides it
+  if (missing(default_cost_fxn_type) && !is.null(cost_list_of_vectors)) {
+    captured_args$default_cost_fxn_type <- NULL
+  }
 
+  if (!is.logical(quiet) || length(quiet) != 1 || is.na(quiet)) {
+    lago_abort("quiet_invalid",
+      "'quiet' must be TRUE or FALSE.",
+      argument = "quiet",
+      fix = "Set quiet to TRUE or FALSE."
+    )
+  }
   if (!quiet) cli::cli_alert_info("Starting LAGO Optimization")
 
   if (!quiet) cli::cli_alert_info("Validating inputs...")
@@ -405,9 +486,17 @@ lago_optimization <- function(
   # environment snapshot; otherwise it is passed as an unused argument and errors.
   validation_args <- as.list(environment())
   validation_args$captured_args <- NULL
+  # the note that a cost list overrides default_cost_fxn_type is only for a
+  # caller who set it
+  cost_type_given <- !missing(default_cost_fxn_type)
+  validation_args$cost_type_given <- cost_type_given
+  # called with the argument names, so an error names them rather than carry
+  # their values, which include the whole data set
+  # by name, so a warning from it is headed "In validate_inputs(...)" rather
+  # than by the whole function
   inputs <- do.call(
-    validate_inputs,
-    validation_args
+    "validate_inputs",
+    sapply(names(validation_args), as.name, simplify = FALSE)
   )
   if (!quiet) Sys.sleep(0.25)
   if (!quiet) cli::cli_alert_success("Done")
@@ -429,6 +518,10 @@ lago_optimization <- function(
   }
   if (!quiet) Sys.sleep(0.25)
   if (!quiet) cli::cli_alert_success("Done")
+  # lago_check_settings() stops here when it is not to fit the model
+  if (identical(.lago_state$check_only, "inputs")) {
+    return(.lago_checked_settings(environment(), model = NULL))
+  }
 
   if (!quiet) cli::cli_alert_info("Fitting the outcome model...")
   # fit the outcome model
@@ -460,6 +553,10 @@ lago_optimization <- function(
       user_weights = captured_args$center_weights_for_outcome_goal,
       center_name = captured_args$center_effects_optimization_values
     )
+  }
+  # lago_check_settings() stops here, after the fit and before the search
+  if (identical(.lago_state$check_only, "model")) {
+    return(.lago_checked_settings(environment(), model = model))
   }
 
   if (!quiet) cli::cli_alert_info("Calculating the recommended intervention...")
@@ -615,6 +712,7 @@ lago_optimization <- function(
     display_components = display_components,
     outcome_type = outcome_type,
     outcome_goal = outcome_goal,
+    outcome_goal_intention = outcome_goal_intention,
     power_goal = power_goal,
     model = model,
     # inputs recap

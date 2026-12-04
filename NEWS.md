@@ -1,3 +1,647 @@
+# LAGOtrials 1.3.0
+
+This release fixes the bugs that five package-wide bug bashes found, and adds tools for programs such as AI agents. The main changes:
+
+* Many results were wrong or depended on the units, the row order or the platform in edge cases: the shrinking method with interaction terms, the numerical optimizer with a wide range or a tiny goal, the variance of components far from 0, clustered variances, named inputs read by position, and center weights matched to the wrong centers. Results that used these paths should be recomputed. The bullets below name each case.
+* Many inputs that were silently accepted are now refused with a clear message, and every refusal carries an error code, the argument to change and a fix.
+* Printed numbers, the report and its hovers now round in the same way, and a met goal never looks missed.
+* `lago_app()`, `visualize_cost()`, `lago_report()`, `lago_sensitivity()` and `lago_budget()` have many fixes, listed below.
+* New for programs and AI agents: `lago_check_settings()`, `lago_as_list()`, `lago_to_json()`, `lago_summary_text()` and `lago_error_codes()`, with matching tools in the Python wrapper and its MCP server.
+
+* A test no longer checks how long a call takes. CRAN runs the tests on slow machines and under valgrind, where such a check fails, so a new test makes sure no test times a call.
+
+## For programs and AI agents
+
+* New `lago_check_settings()` checks the arguments of `lago_optimization()` without the slow search for the recommendation, and by default fits the outcome model too. It returns whether the settings would run, the first problem with its `code`, `argument` and `fix`, the warnings and notes, and the settings `lago_optimization()` would use after it fills in its defaults. The Python wrapper has `lago.check_settings()`, and the MCP server has a `check_settings` tool, which its instructions now say to call before `optimize`.
+
+* Every refusal of the package is now an error of class `"lago_error"` that carries a `code`, the `argument` to change and a `fix`, one sentence on how to fix the problem, beside the same message as before. `lago_error_codes()` lists every code with a description, and the codes are stable. A program can read them with `tryCatch(..., lago_error = function(e) e$code)`. The runs of a `lago_sensitivity()` sweep that fail keep their codes in the `error_codes` attribute, and `lago_budget()` gives `run_error_code` next to `run_error`.
+
+* New `lago_as_list()` and `lago_to_json()` turn a result of `lago_optimization()`, `lago_sensitivity()` or `lago_budget()` into a plain list, or JSON text, with a fixed shape described by a JSON Schema in `inst/schema/lago-result.schema.json`. Numbers keep all their digits, so they read back as the same numbers.
+
+* New `lago_summary_text()` says in plain words what a result recommends and how sure the estimate is, or that the goal is out of reach. The summary is in the JSON, at the top of `lago_report()`, and in the results of the Python wrapper and the MCP tools.
+
+* The Python wrapper raises `lago.LagoError`, a subclass of `RRuntimeError`, when R refuses the inputs. Its `code`, `argument` and `fix` say what is wrong, which argument to change and how. They are None for an R error without a code.
+
+* `lago.sensitivity()` has an `error_code` column next to `error_message`, and `lago.budget()` returns `run_error_code`.
+
+* An MCP error result has `code`, and when R gives them `argument` and `fix`, as fields in its JSON text and in its structured content. Each sensitivity run has `error_code`, and the budget tool returns `run_error_code`.
+
+* The Python wrapper and the MCP tools now return the plain-language summary: `summary` in the results of `lago.optimize()` and `lago.budget()`, `attrs["summary"]` on the frame of `lago.sensitivity()`, and `summary` in the MCP results.
+
+* `jsonlite` is now a required package, for `lago_to_json()`.
+
+* With center characteristics and no values for them, the error now says the values are NULL, instead of saying they must be a numeric vector.
+
+## Other changes
+
+* The note under the coefficient table of a continuous outcome on the logit link now says the standard errors are a Gauss-Newton sandwich, the form a least squares fit of the logit curve uses, and the `get_confidence_set()` details say that quasibinomial fits use this form too. The formula is unchanged.
+
+* With interaction terms, the shrinking method now recommends the first point on the line from the stage 1 intervention to the best reachable point that reaches an outcome between the stage 1 outcome and the best one. Before, it read one component at a time, so opposing interactions could send the recommendation to a point worse than the stage 1 intervention, and a component with no term of its own stayed at its stage 1 value. The outcome along the line can dip, since interactions make it a polynomial, so the point is chosen by its outcome and never falls below the stage 1 outcome.
+
+* The numerical optimizer now finishes its cost search on a scale near the answer. Before, when one component had a wide range, the cost at the upper bounds could be far larger than the cost of the answer, the search stopped early, and the recommendation could cost 20% to 70% more than needed and change with the units of that component.
+
+* The grid search now keeps each upper bound whenever the step does not reach it, by a gap measured against the step. Before, a component in very small units, such as 1e-9, could lose its upper bound, so a reachable goal was called out of reach.
+
+* The variance of the outcome model is now scaled on the rows with a positive weight. Before, rows of weight 0 far from the fitted rows could undo the scaling, so a logit fit gave a wrong confidence set or stopped as singular.
+
+* The default cubic cost is now judged by how closely its total, as evaluated, matches the total of the well conditioned curve, so whether it falls back to the linear cost no longer changes with the units of the cost. Bounds only a few round off units apart now get the linear cost with a warning, where they stopped with a LAPACK error.
+
+* `get_confidence_set()` called directly now matches named `rec_int`, bounds, grid steps, cost list and center characteristic values to the components by name, as `lago_optimization()` does. A single value named by `quantile()`, such as "50%", is accepted.
+
+* `get_confidence_set()` called directly now matches named `center_weights_for_outcome_goal` to the model's centers by name, and refuses names that are not centers.
+
+* `get_confidence_set()` called directly now refuses center characteristic values that are not finite numbers, one per characteristic, and cost vectors that are not finite numbers.
+
+* Two-way clustering in `get_confidence_set()` no longer merges cells whose labels paste alike, such as "A_1" with "x" and "A" with "1_x".
+
+* A two-way clustered variance that is not positive semidefinite now has its negative eigenvalues set to 0 (Cameron, Gelbach and Miller, 2011), with a warning. Before, some intervals became NaN and were dropped from the confidence set.
+
+* On the identity link with a family other than gaussian, the clustered variance now uses the working weights of the fit, so it matches the unclustered variance of the same fit.
+
+* `cluster_id = list()` is now the same as no clustering, instead of an error.
+
+* The check for center characteristic values outside the data now reads the fitted prior weights, so it is correct for models fitted with `na.exclude`.
+
+* Confidence interval bounds now round with the same rule as the printed estimate, so an estimate never prints outside a zero-width interval.
+
+* The confidence set grid now adds the upper bound by a gap measured against the step, so the grid no longer depends on the units of the component.
+
+* The warning that the outcome goal is at or past the observed mean no longer names the goal, so a `lago_sensitivity()` sweep over `outcome_goal` shows it once instead of once per goal.
+
+* A POSIXlt column in the model, such as the period, is now converted to POSIXct with a note. It used to fail with "not all arguments have the same length".
+
+* For center level data with `center_characteristics`, `include_center_effects` now defaults to FALSE, with a note, instead of failing with an error asking to pick one. When center effects are set to TRUE, that error now says to set `include_center_effects = FALSE`.
+
+* `center_effects_optimization_values` now accepts a factor that names one center.
+
+* Numeric center ids are now labeled in full, so a center 100000 is "100000" rather than "1e+05", and weights or a center chosen by that id are matched. The message for a center that is not in the data now lists the centers.
+
+* NaN in a numeric center or period column is now read as a missing value instead of becoming a center or period named "NaN".
+
+* The error for an unknown `optimization_method` now names the supported methods in one clear sentence.
+
+* The hint for a missing interaction column now gives code that runs as written, also for column names that are not syntactic.
+
+* When the outcome model does not converge, the error now lists the warnings from `glm()`. For a binomial or quasibinomial family it names separation as the likely cause and says what to do.
+
+* The hint for the identity link on a binomial family now also appears when `glm()` cannot correct its step size, and when such a fit does not converge.
+
+* Under `options(na.action = "na.fail")` or `"na.pass"`, a center or period whose rows all have weight 0 no longer causes a false error about missing values.
+
+* `lago_sensitivity()` now picks the baseline run within a tolerance relative to the baseline value, and takes the closest value within it, so a sweep of very small values reports the right baseline. A baseline of 0 matches only 0.
+
+* A numeric `time_effect_optimization_value` sweep in `lago_sensitivity()` now accepts `NA`, or a lone `NA`, when the `period` column is a factor with an explicit `NA` level. `NA` then selects that level, as it does for period labels.
+
+* `print()` of a `lago_sensitivity()` result now lists the swept values whose goal could not be reached, where the shrinking method gave the recommendation. `plot()` draws those runs as triangles and adds a note.
+
+* `print()` of a `lago_sensitivity()` result now rounds the estimated outcome of a run that reached its goal as `print.lago()` does, so a goal of 0.75 met by 0.7499995 shows as 0.75.
+
+* `print()` of a `lago_budget()` result now rounds the estimated outcome as `print.lago()` does.
+
+* `lago_budget()` with an outcome that has no finite value now reports the error of `lago_optimization()` in its warning and in `run_error`, instead of a cryptic error.
+
+* `lago_budget()` now sets its search tolerances from the frontier it finds, so a narrow reachable outcome range is searched closely and the budget buys the reachable gain.
+
+* With a power goal, the `lago_budget()` warning and `print()` for a budget that is too small now name the cheapest intervention that reaches the outcome the power goal implies.
+
+* `print()` and `lago_report()` now show an estimated outcome that reached its goal on a rounding tie with the goal's text, so a met goal such as 0.8125 no longer looks missed. Report hovers do the same.
+
+* A cost of 1e4 or more is now shown with 2 decimals in `print()`, the report, the hovers, and the `lago_sensitivity()` and `lago_budget()` prints, so a large fixed cost no longer hides the part that changes with the dose.
+
+* The budget hover now shows the estimated outcome rounded like `print()`, and never shows a cost that fits the budget above it.
+
+* The playground now sends 17 significant digits to the report plots, so hovers round the same numbers as the R text.
+
+* `lago_report()` now shows data text, such as center names in the coefficient table, as typed, not as markdown, HTML or math.
+
+* Line breaks in a `lago_report()` title now become one space, and spaces at the start and end are dropped, so a title can no longer turn into markdown code.
+
+* `lago_report()` now gives a clear message naming `output_file` when a file is in the way of its folder, or when the folder cannot be written in.
+
+* The help pages no longer lose the rest of a line after a percent sign.
+
+* With a power goal, `print()` and `lago_report()` now show the power goal approach, the next stage size and the icc in the inputs recap.
+
+* `visualize_cost()` now matches named `unit_costs`, `intervention_lower_bounds` and `intervention_upper_bounds` to the components by name, as `lago_optimization()` does. Before, it used their positions, and the names showed up on the returned coefficients.
+
+* The cost designer now puts each slider's range on whole multiples of its step. Before, a slider whose range started between steps could round a coefficient twice and lose its exact value.
+
+* The cost designer now keeps the exact coefficient when the slider sits exactly half a step from it. Before, rounding noise could make such a tie count as a slider move.
+
+* `lago_app()` now sorts text periods in time order: labels with month names (such as "Jan 2021" or "Mar-21"), dates in one clear order (such as 15/01/2021 or 2021-01-15), and labels without a number (such as "baseline") first. So the default period and the period coding follow time.
+
+* `lago_app()` now offers a TRUE/FALSE outcome column as a binary outcome.
+
+* `lago_app()` now refuses an uploaded file with a NUL byte and says how to save it again. Before, it silently lost or merged values.
+
+* The `lago_app()` hint about the decimal mark now also reads numbers with a power of ten, such as 2,5e-3.
+
+* `lago_app()` started from a result now opens a POSIXct period given in another time zone on the right period. It lists a period or center it cannot match among the settings it cannot show.
+
+* `lago_app()` started from a result with weights equal to a component now uses a matching column it offers as weights, or lists the weights as not shown. It no longer takes weights from a center level result, which the package does not use.
+
+* `lago_app()` started from a result with an ICC now keeps all its digits.
+
+* `lago_app()` now saves center weights named by center and loads them by name, so loaded weights stay with their centers. Weights for other centers are reported.
+
+* `lago_app()` now refuses a period column that is also the outcome, a component, a covariate, a center characteristic or the center column. It also refuses a covariate that is also the center column or a center characteristic.
+
+* A cost multiplier sweep in `lago_app()` with unit costs now scales the unit costs directly. This drops a false warning about `unit_cost_doses` and a needless line of the shown code.
+
+* The `lago_app()` message for a loaded period the data does not have now says the latest period with rows the model can use is used.
+
+* The cost designer in `lago_app()` now opens on cost coefficients of any length from 1 to 5, padded with zeros. Only longer ones are treated as not fitting.
+
+* The Python wrapper now sends a data frame column of Python or numpy numbers, such as `[1, None, 3]` or a column after `astype(object)`, to R as a numeric column, and no longer as text.
+
+* The Python wrapper now sends a `uint32` or `uint64` column to R as an integer column when its values fit, and as a numeric column otherwise, instead of as text.
+
+* In Python, a number used as a name, such as a center 1.0 in the index of a Series or a dict key, is now written as R writes the level of that center, so center weights from `groupby()` on a float center column match the centers. When R refuses names, the Python error now says to give a plain list, and no longer says to use `unname()`.
+
+* The Python wrapper now sends a categorical column whose categories are numbers or dates to R as a factor with the same levels in the same order, with dates written as the bridge writes them elsewhere.
+
+* In Python, a period given as a time with a time zone is now moved to the time zone of the `period` column before it is matched, so the same instant names the same period. A column of times in more than one zone is written in the zone of its first time.
+
+* The Python wrapper now accepts a 0-d numpy array as the value it holds, and a `Timedelta` or `np.timedelta64` value as its number of days.
+
+* The Python wrapper now sends a missing value in a float column to R as `NA`, not `NaN`.
+
+* In `lago.sensitivity()`, an error message now goes only to the runs that failed. Before, a run whose value was close to a failed value could get that message too.
+
+* `lago.budget()` now accepts a whole `Decimal` for `n_grid`.
+
+* The data frames from `lago.sensitivity()` and the `frontier` of `lago.budget()` now have the default index 0, 1, 2 and so on.
+
+* The MCP server now refuses `true` and `false` as center weights and in the weights column, which it used to read as 1 and 0.
+
+* In the MCP `sensitivity` tool, a run that failed because a goal was sent as null now says so in its error message. A sweep where every run failed now returns an error result.
+
+* The Python wrapper now accepts a cost list given as a dict of lists keyed by component, which R matches to the components by name.
+
+* The variance of the outcome model is now computed on a centered and scaled copy of the design in its clustered and logit forms too. Before, a component far from 0 (such as values near 1e5 or 1e6) could change a clustered interval, make a quasibinomial logit fit stop as singular, or make an identity fit near 1e7 be called rank deficient.
+
+* The default cubic cost now checks its total against the rise taken from the well conditioned curve, so a total that falls across the bounds is replaced by the linear cost with a warning. Bounds so far from 0 that no cubic can be found also fall back to the linear cost with that warning, where they stopped before.
+
+* A direct call of `get_confidence_set()` for a continuous outcome now refuses an explicit `NA` level (as from `addNA()`) with the same message as `lago_optimization()`. Before, it stopped with a low level error from `qr()`.
+
+* When `time_effect_optimization_value` is not a period of the model, the message now shows an explicit `NA` period level as such and says it is chosen with `NA_character_`. Before, it listed that level as NA, so the text "NA" looked like a valid choice.
+
+* `lago_optimization()` no longer returns the costliest intervention for a goal far smaller than the outcomes, such as 1e-200.
+
+* When `glm()` cannot start a binary fit on the identity or log link, the error now says why and suggests the logit link.
+
+* `icc` with one value, which is shared by both arms, is now refused when it has a name such as `c(treatment = 0.1)`. Give `c(control = , treatment = )` for a value per arm.
+
+* An odd `num_centers_in_next_stage` now gives a warning that the next stage is split evenly between the arms, so each arm is planned with half the centers, such as 2.5 for 5. A value of 1 is now refused, as each arm needs at least one center.
+
+* An intervention component, main component or center characteristic named "cost", "CI_lower_bound" or "CI_upper_bound" is now refused, because the confidence set has its own columns with those names. These used to collide in the confidence set and the report.
+
+* An interaction column saved with rounding is now accepted as the product of its components. A column saved with 4 significant digits is accepted, and so is one saved with 3 decimals on the rows where the product, or the median product of the column, is 0.5 or more. Each row is compared with the larger of its own product and the median product, so a clearly wrong row is still refused, also when a few products are very large.
+
+* The interaction column check now multiplies integer columns in double precision, so large integer components no longer overflow to NA and skip the check.
+
+* The warning that the outcome goal is at or past the observed mean now appears once in a `lago_sensitivity()` or `lago_budget()` sweep, rather than once per run.
+
+* The check of whether the outcome goal equals the observed mean now uses a tolerance relative to the size of the mean, so an outcome in very small units no longer warns about a goal far from the mean.
+
+* The observed mean, the outcome range checks and the check for infinite values now look only at the rows the outcome model uses. A row the model leaves out, such as one with a missing component or, for the mean and range checks, a weight of 0, no longer causes an error or changes the mean. Inf is still refused on a row with weight 0, as `glm()` cannot fit it.
+
+* `lago_sensitivity()` now labels a date-time sweep of `time_effect_optimization_value` in the time zone of a date-time `period` column, as `lago_optimization()` does. Before, the same instants given in another time zone made every run fail.
+
+* `lago_sensitivity()` no longer reads `power_goal_approach` as `power_goal`. Before, an `icc` or next-stage size sweep with only `power_goal_approach` set ran and returned identical rows, and now it stops with the message that asks for a power goal.
+
+* `lago_sensitivity()` now accepts `NA` in a sweep of `time_effect_optimization_value` when the `period` column is a factor with an explicit `NA` level made with `addNA()`. `NA` then selects that level and can match the baseline. `plot()` keeps the successful `NA` row.
+
+* `lago_sensitivity()` without `values` now gives its message about `values` for a sweep of `time_effect_optimization_value`, in place of an R error about a missing argument.
+
+* `print()` of a `lago_sensitivity()` result now writes the numbers in its table in full, rounded to 7 significant digits, as its summary line does. Only numbers below 1e-6 or of 1e21 or more stay in e notation.
+
+* The `lago_budget()` warning for a budget below the cheapest reachable cost now writes both numbers in full, so a budget just below that cost no longer reads as equal to it. `print()` of such a result now gives the cost of the cheapest reachable intervention.
+
+* `print()`, `summary()` and the report now round the outcome goal and the effective outcome goal like the estimated outcome, so an estimate that meets its goal never looks like it misses it, and a nonzero goal closer to 0 than 1e-6 no longer shows as 0.
+
+* Printed and report numbers are now rounded in one step from the digits of the value, so a value such as 404461827.45464969 shows as 404461827.4546 at 4 decimals instead of 404461827.4547. R and the JS of the report still give the same text.
+
+* `lago_report()` now refuses a shortened name of an `rmarkdown::render()` argument, such as `run_p = FALSE`, which could get past the checks on the arguments it does not accept.
+
+* `lago_report()` now writes the data of the interactive plots with 17 significant digits, so the hover read-outs round the same number as the report text.
+
+* `lago_report()` now accepts a title with the Unicode code points that are never assigned to a character, such as `U+FFFE` and `U+FFFF`, which used to make the rendering fail.
+
+* `lago_report()` now converts a title marked as latin1 to UTF-8, and stops with a clear message that names `title` when the title is not valid UTF-8 text.
+
+* In `visualize_cost()` and the app's cost designer, the linear form now starts at a total cost of 0 at a lower bound below 0, like the cubic form. Before, it started at a negative total cost on such bounds.
+
+* The cost designer can now start each form on its own coefficients, so switching between the linear and cubic forms can keep the costs in use for both forms.
+
+* In the cost designer, a slider whose range changed is no longer read as moved because of a rounding difference in its last digit. Before, the curve could briefly be drawn from the rounded slider value.
+
+* `lago_app()` started from a `lago` result now reads named per component inputs by name, as the package does. These are the bounds, unit costs, doses, cost coefficients, grid steps, previous interventions and center characteristic values. Before, it read them by position, so named values in another order were given to the wrong components.
+
+* `lago_app()` started from a result with a named `icc` pair now shows the pair in control, treatment order. Before, the arms could be swapped.
+
+* `lago_app()` now reads a numeric period of a result, such as 2, as the period whose label is that number, such as "02", as the package does. Before, it changed the period, and it said wrongly that the period was missing.
+
+* Uploaded column names in letters with no ASCII form, such as Chinese, now get a transliterated name or a name such as X1, instead of ".", "..1" or "...". The app now refuses columns named ".", "..1" or "..." before the run.
+
+* The upload hint about thousands separators no longer fires for values such as 0,125. When each value could also be a number with three decimals, such as 1,250, it now suggests the decimal mark and also mentions the thousands.
+
+* An uploaded file with only blank lines or a byte order mark is now called empty, and a UTF-32 file is now named as UTF-32 instead of UTF-16.
+
+* Without a UTF-8 locale, an uploaded header that does not need a change now keeps its name, as in a UTF-8 locale.
+
+* After a failed run, Done in `lago_app()` now returns no result, instead of the result of an earlier run.
+
+* The budget prefill and "Use this outcome as the goal" in `lago_app()` now round to 10 significant digits instead of 4, still on the safe side.
+
+* In `lago_app()`, a new dataset now starts the budget and the sweep values again, and a recommendation that costs nothing now empties the budget.
+
+* The cost designer in `lago_app()` now keeps the costs in use when you switch between the linear and the cubic form.
+
+* In Python, a data frame column of true and false values with missing values, as `pd.read_csv()` gives it, now reaches R with `NA` where a value is missing. Before, a missing value became `TRUE`.
+
+* In Python, a data frame column of `Decimal` or `Fraction` numbers, or a sparse column, now reaches R as numbers. A column of time spans (`timedelta`) becomes the number of days, so 36 hours is 1.5. Before, these columns became text.
+
+* `lago.budget()` in Python now refuses an `n_grid` that is not a whole number, such as 2.5 or the text "30", with a clear error. Before, it cut a fraction to a whole number and read text as a number.
+
+* In Python, a pandas `Period` value or column now becomes its label, such as "2020Q1". Before, a `Period` value was refused.
+
+* In Python, a date and time with a fraction of a second now keeps the fraction in its text, as R writes it, such as "2020-01-01 10:30:00.5". Before, the fraction was dropped, so periods a fraction of a second apart became one period.
+
+* In Python, a named R vector or list with an empty, `NA` or repeated name now comes back as a list of `(name, value)` pairs. Before, elements were lost.
+
+* In Python, a pandas Series of numbers now keeps its index as names, unless the index is a `RangeIndex`, so bounds or center weights given as a Series are matched by name. A dict of numbers is now accepted as a named vector.
+
+* In Python, the error for a list that cannot be converted to an R vector now names the types of its elements.
+
+* The MCP tools now take `center_weights_for_outcome_goal` as an object of one weight per center, matched to the centers by name. The docs say that a list is matched in the order R sorts the centers.
+
+* The MCP tools now refuse `true` or `false` for `center_effects_optimization_values` and `time_effect_optimization_value`. Before, `true` was read as 1.
+
+* The MCP error for a weights column with a value that is not a number now names that value instead of a missing one.
+
+* When an MCP call sends `outcome_goal` or `power_goal` as null and R then reports that both goals are missing, the error now says which goals were null and that a NaN or an Infinity in JSON becomes null.
+
+* `lago_optimization()` is much faster in two cases. The search for the best reachable outcome now stops each start after 100 iterations. Under OpenBLAS, one start could run to the default 4000 iterations, which made a run with wide bounds about 20 times slower than with the reference BLAS. An outcome goal within round off above the best reachable outcome now aims the optimizer at that outcome, which meets the goal within the round off, where every start used to run to its last iteration. `lago_budget()` meets such goals near the top of the reachable range, and on a continuous outcome it now extends its goal grid one goal at a time. Together, a budget search that affords the best reachable outcome on `mtcars` with wide bounds went from 228 to 15 seconds under OpenBLAS.
+
+* In the cost designer of `visualize_cost()` and `lago_app()`, a coefficient whose slider range is very small or very large is now shown in a unit of its own size, and its label names the unit, for example "A^4 coefficient (shown in units of 1e-18)". Its range then shrinks to the size of the coefficient. On wide bounds such as 0 to 1000000, the sliders of the higher order coefficients can now bend the curve, where one step used to change the cost by far more than the whole curve. Ordinary sliders are unchanged.
+
+* The MCP server checks tool arguments with public parts of the `mcp` Python package only. It used to replace private parts of `FastMCP`, which a new release of that package could break without warning. The behavior is unchanged: an unknown argument or an argument of the wrong type is a JSON error result, and a list sent as JSON text is still read.
+
+* `lago_optimization()` warns when a value in `center_characteristics_optimization_values` is outside the range of that characteristic in the rows the model is fitted on. The recommendation is then for a center the model has not seen, so the estimated outcome and its confidence interval are an extrapolation. With few centers the interval can be so wide that it covers every probability from 0 to 1. The warning names each such characteristic, the value and the range. A true or false characteristic is read as 0 and 1, and a text or factor one as its 0 or 1 dummy. The check comes after every input error, so with `options(warn = 2)` it never hides one.
+
+* `get_confidence_set()` called directly gives the same warning, checked against the rows its `fitted_model` was fitted on. Through `lago_optimization()` the warning still comes once.
+
+* `lago_optimization()` refuses a value of `center_characteristics_optimization_values` that is `NA`, `NaN`, `Inf` or `-Inf`. Such a value names no center, and it used to give a confident estimate or a misleading error about the optimizer.
+
+* `lago_app()` can save every setting to a file with Save settings, and put them back on the same data with Load settings. Loading on data that lacks a column the settings name says which columns are missing. `lago_app(result)` with a `lago` result opens on the data and the settings of its call, so one setting can be changed and the run repeated without typing the setup again. Settings the app cannot show, such as an interaction of three components, are listed when it opens.
+
+* `lago_app()` takes center level data, with one row per center and period. The outcome comes from a column of successes or of proportions and a column of totals, and the app builds the `proportion` and `center_sample_size` columns the package reads. The app now offers the bundled PULESA data `main_pulesa_data` as an example, set up as in the package's PULESA model with clinic and period effects. For the weighted average center, each center's weight can now be set, starting at its share of the patients, with a check that the weights add up to 1.
+
+* `lago_app()` has advanced settings, each in a section that stays closed until it is needed. The outcome model can take a family for a continuous outcome, a link, and weights from a column. The intervention step can set the confidence level and the grid steps of the confidence set, switch the optimizer to a grid search with its own steps, and give the recommendation of the previous stage for the shrinking method, with a button that fills in the current recommendation. Each setting is checked before a run, and the R code includes it. The confidence interval in the result now shows the level it was computed at, which was always given as 95%.
+
+* `lago_report()` now passes `quiet` and `envir` on to `rmarkdown::render()`, where they used to fail with "formal argument matched by multiple actual arguments", and says so when given `input`, `output_dir` or `params`, which it sets itself. An existing folder as `output_file` gets the report inside it, as `lago_report.html`.
+
+* `lago_report()` now renders a copy of its template in a temporary folder. It used to write its working files next to the template in the installed package, so it failed with "Permission denied" when the R library could not be written to, as with a library installed for all users.
+
+* The help pages now render their formatting. Markdown was never turned on for the package, so a link such as [lago_optimization()] and the code marks around an argument name were printed as typed. Links now work, code is set in code font, and the lists of cost functions and of optimization methods are real lists. The text itself is unchanged, apart from three places where a sentence that followed a list ran into its last item.
+
+* `lago_app()` now opens the cost designer of `visualize_cost()` in a dialog, from the "Shape the costs visually" button in the intervention step. The designer starts on the costs in use, draws the total and marginal cost of each component, and lets you shape them with sliders or by dragging the curve. "Use these costs" puts them in as cost coefficients and keeps the bounds. Costs that do not fit the designer's linear or cubic form are named in the dialog, since applying replaces them.
+
+* `lago_app()` has two new tabs that start from the result of a run. Sensitivity runs `lago_sensitivity()` over even steps or typed values of the outcome goal, a multiplier of all costs, the power goal settings or the period, and shows a plot, a table and a CSV download. Budget runs `lago_budget()` for a budget that starts at the cost of the recommendation, explains whether the budget binds, plots the goals searched, and can put the best outcome in as the outcome goal. The Results tab can download the HTML report of `lago_report()`. The R code tab and the value returned by Done include the sweep and the budget search.
+
+* Fixed the sliders of `visualize_cost()` moving a coefficient when they only got the keyboard focus. A slider now keeps its value when you tab through it, and the arrow keys move it by one step.
+
+* `lago_optimization()` matches named `center_weights_for_outcome_goal` to the centers by name. It used to ignore the names and match the weights by position, which silently gave the wrong average center when the names were in another order. Names that are not the centers are refused.
+
+* `time_effect_optimization_value` can be the label of a text, factor or Date period, such as `"2024-Q1"`. It used to have to be a number, so such a period could never be chosen. A number such as 4 also finds the period labeled `"04"` or `"4.0"`.
+
+* `lago_optimization()` refuses weights that are negative, infinite or all zero, a `center_sample_size` column that is not numbers or has a negative value, and a binary outcome or center level proportion outside 0 to 1, each with a message that names the problem. They used to fail with unclear errors from `glm()`. `include_time_effects = NA` is refused clearly too.
+
+* The check for a center characteristic value outside the data now reads a Date characteristic as its number, as the model does, and for center level data it uses the rows with a positive `center_sample_size`.
+
+* With a power goal, a missing value in the `group` column is now named in the error. Without one, rows with no arm are left out of the overall test, and the test is not shown, with a warning, when an arm has fewer than two rows.
+
+* The power goal search no longer fails for a power goal at or below 0.05 or very close to 1. With a large next stage it used to round the power-implied outcome goal up to the next of 1000 grid points, so the recommendation could cost much more than needed. It now finds that goal between the grid points.
+
+* `lago_optimization()` checks the power inputs whatever the `icc`. `power_goal_cluster_id` must name a column whenever it is given, and `power_goal`, `num_centers_in_next_stage`, `patients_per_center_in_next_stage`, `icc` and `shrinkage_threshold` must each be one finite number, with whole numbers for the next stage. The error for an unknown `power_goal_approach` no longer repeats itself.
+
+* `get_confidence_set()` called directly checks `rec_int`, `confidence_set_alpha` and `outcome_goal`. A wrong `rec_int` used to give the interval of another point with no error.
+
+* An outcome goal within round off of the best reachable outcome now counts as reached. It used to fall back to the shrinking method.
+
+* The note that a `cost_list_of_vectors` overrides `default_cost_fxn_type` is shown only when `default_cost_fxn_type` was set. The warnings that a bound is inside the range of the data are now shown once in a sweep or a budget search, not once per run.
+
+* `lago_budget()` now finds the cheap interventions below its goal grid for a continuous outcome. Before, a budget between the cost of the cheapest intervention and the cost of the lowest goal on the grid was reported as infeasible, and the warning gave the wrong cheapest cost.
+
+* `lago_budget()` now halves the gap at the affordability boundary until it is narrow, after its refinement sweep. Before, a small `n_grid` could return an outcome well below the best affordable one, and could call it the maximum reachable outcome.
+
+* `lago_sensitivity(parameter = "cost_multiplier")` now works for a result fitted with `unit_costs` by scaling `unit_costs`. When neither `cost_list_of_vectors` nor `unit_costs` is available, the error now names both.
+
+* `print()` of a `lago_sensitivity()` result with one successful run now names that run once, instead of "X at v and X at v".
+
+* `print()` of a `lago_budget()` result now rounds the recommended intervention, its cost and the estimated outcome as `print()` of a `lago_optimization()` result does.
+
+* `lago_report()` now shows any `title` literally. A title with a double quote no longer fails with a YAML parser error, backslashes are kept, and markdown characters such as `*` are not turned into formatting.
+
+* The hover read-outs in the `lago_report()` plots now round numbers the way the report text does. Costs show 5 significant figures and component values show 4 decimals, without e notation for ordinary numbers (for example `cost: 23928` instead of `cost: 2.393e+4`).
+
+* The `lago_report()` confidence set section is now always shown. When the set is empty, was not requested, or was not computed because the shrinking method was used, the report gives the same reason as `print()`. The `lago_report()` help page now describes the report sections accurately, and says that the plot is drawn for one or two components only.
+
+* The inputs recap of `print()`, `summary()` and `lago_report()` now shows the cost coefficients of each component rounded to 5 significant figures and labeled by component, instead of the R source of the cost list with every digit.
+
+* A p-value of the overall intervention-effect test that is too small to represent now shows as `< 2.2e-16` instead of `0`, in the console and in the report.
+
+* For a continuous outcome, `print()` now says that the overall intervention-effect test is only available for binary outcomes, instead of asking for a `group` column the data may already have.
+
+* The confidence level label is now short for any `confidence_set_alpha`. For example `confidence_set_alpha = 1/3` gives `66.67%` instead of `66.6666666667%`.
+
+* `lago_app()` reads an uploaded CSV that is not UTF-8 as Latin-1 and says so, instead of silently stopping at the first accented letter and losing the rows after it.
+
+* `lago_app()` refuses a period to optimize for that has no row the model can use, and by default picks the latest period that has one.
+
+* `lago_app()` refuses an outcome, component, covariate, center characteristic or weights column named like a column the app builds for the package (proportion, center_sample_size, group, center or period), and asks to rename it or choose another one. Before, such a choice gave a confusing error or, for a covariate named center, a wrong run.
+
+* `lago_app()` refuses a continuous outcome with values of exactly 0 or 1 under the logit link with the normal model, and points to the proportion model, instead of failing with a raw `glm()` error.
+
+* `lago_app()` names columns that are not valid R names, such as "launch duration" in data passed to it, before the run, and shows how to rename them with `make.names()`.
+
+* When `lago_app()` cannot fit a binary outcome with the identity link, it now says to choose the logit link, along with the error of the package.
+
+* In the cost designer (`visualize_cost()` and the designer in `lago_app()`), the copied list, the list returned to R and the costs applied to the app now always match the drawn curve. Before, a drag that moved a coefficient by less than half a slider step left them on the old coefficients.
+
+* The cost designer's warning that the marginal cost should be positive now checks the marginal cost itself. Before, it checked the total cost. A separate warning now shows when the total cost goes below 0.
+
+* The cost designer no longer reports a valid cost function as decreasing when narrow bounds sit far from 0, for example on [1000, 1001]. Its checks now allow for the round-off of evaluating the polynomial.
+
+* Dragging a cubic cost curve now works when the bounds are very narrow, for example on [0, 0.001]. Before, every such drag was ignored.
+
+* The cost designer's sliders now scale with a small unit cost. For a unit cost of 1e-6 a slope slider now runs over about 1e-4 in steps of 1e-6, instead of over 1 in steps of 1e-5.
+
+* `visualize_cost()` now refuses bounds that are not finite and unit costs below 0 with a clear error. Before, an infinite bound stopped the app with an error.
+
+* The unit cost label on the marginal cost chart now keeps significant digits, so a unit cost of 0.001 no longer reads as 0.00.
+
+* Fixed the MCP server stopping the call that was running when a client canceled a different call that was still waiting for its turn. The running call failed with "the R worker stopped during the call". A canceled call that is still waiting now just never runs.
+
+* The MCP server now stops its R worker when it gets `SIGTERM`, and the worker exits within a second or two when the server is killed in any other way. A worker in the middle of a long call used to keep running on its own until the call ended.
+
+* The MCP server's `sensitivity` and `budget` tools, and the confidence set of `optimize`, now give every number at full precision. They were rounded to 10 decimal places, so a cost in small units could come back as 0 or differ from what `optimize` gives.
+
+* The Python wrapper now accepts `numpy` arrays and numbers, pandas Series and pandas Index values wherever it takes a list or a number, for example `intervention_components=df.columns[1:3]` or bounds given as a `numpy` array. They used to fail with an unclear conversion error.
+
+* The MCP server now marks a failed tool call as an error result (`isError` true), with the JSON body `{"error": "...", "warnings": [...]}` as its text. It used to report failures as successful results.
+
+* Every MCP tool result now has a `warnings` list, as the documentation says. The results of `describe_data`, and errors found before R is called, used to have none.
+
+* The Python wrapper turns an R `NA` in an integer, logical or text result into a missing value. It used to come through as -2147483648, or as `True` for a logical column.
+
+* The `main_pulesa_data` and `new_pulesa_data` help pages now describe the `MI_*` columns correctly. They are 0/1 indicators for values that were missing and filled with a constant, not interaction terms. The `new_pulesa_data` page also notes that `DeliveryB`, `RemoteMonitoring` and `PerformanceImprovement` contain `NA`.
+
+* The `BB_data` help page now describes `center_type`, `pp2_hand_hygiene` and `pp3_oxytocin_mother` correctly and lists the observed `launch_duration` values. The vignette now gives the correct unit costs (1700 and 8000).
+
+* The basic `lago_optimization()` example now uses `mtcars` and gives a recommendation with a confidence set. The README BetterBirth output now shows the warnings that a real run gives.
+
+* The numerical optimizer now gives the same recommendation whatever the units of a continuous outcome. Its constraint is now on the scale of the goal, as its objective is on the scale of the cost. Before, an outcome in very large or very small units could stop it at a costlier point.
+
+* With a power goal on the identity link, a control rate below 0 is now held at 0. Before, the conditional approach could return a goal set by where its variance stopped being defined. The unconditional power search also sums the stage 1 data once rather than at every grid point, so it is faster on large data.
+
+* A clustered power goal (`icc` above 0) on individual level data no longer fails with the message that an arm has fewer than two centers. On center level data, a power goal now needs patients in both arms, and the center count for `icc` leaves out centers with no `center_sample_size`.
+
+* `lago_optimization()` refuses `prev_recommended_interventions` with `NA` clearly, and its out of bounds message names the argument correctly. It refuses an `outcome_goal`, `confidence_set_alpha` or `include_confidence_set` that is `NA` or has more than one value.
+
+* All zero weights, or all zero `center_sample_size`, are now refused with a clear message also without center or time effects.
+
+* Named `center_weights_for_outcome_goal` can now name an explicit `NA` center (from `addNA()`) as `"NA"` or `NA`. A date-time `time_effect_optimization_value` is matched by its label.
+
+* A rerun of a result in `lago_sensitivity()` or `lago_budget()` no longer shows the note that a cost list overrides `default_cost_fxn_type` when it was not set.
+
+* `get_confidence_set()` called directly matches a named `rec_int` to the components by name, refuses names that are not the components, and checks the length of `cost_list_of_vectors`, the bounds and the grid steps. An error inside it, or inside the input checks of `lago_optimization()`, no longer carries the whole data set in its call.
+
+* The help pages now say that named center weights are matched by name and that a row with an `NA` weight is left out of the fit, and the package description no longer says that `lago_optimization()` uses cluster robust variance for clustered designs. The README lists all four MCP tools.
+
+* `lago_budget()` no longer says the budget did not bind, or that it found the maximum reachable outcome, when that maximum costs more than the budget. The search now also narrows the cost at the boundary, so the recommendation uses the budget more fully. The printed cost is rounded down when rounding would show it above the budget.
+
+* A sweep with `lago_sensitivity()` or `lago_budget()` shows each distinct warning from the shared model fit once, not once for every run.
+
+* `lago_sensitivity()` refuses to sweep `time_effect_optimization_value` without `include_time_effects = TRUE`, and `icc` without a `power_goal`, since those sweeps would return identical rows.
+
+* `lago_sensitivity()` can sweep period labels or dates for `time_effect_optimization_value`, and `plot()` shows them on a discrete axis.
+
+* The help for `lago_sensitivity()` documents the `effective_outcome_goal` and `shrinking_method_used` attributes.
+
+* `lago_report()` now shows every character of the title as typed, in both the heading and the page title. Parentheses and square brackets no longer turn into math, and markdown links, dollar signs, quotes, backslashes and HTML tags are not interpreted.
+
+* The printed and reported results now write numbers in full, such as 100000 and 0.00001 instead of 1e+05 and 1e-05. The text now matches the hover read-outs of the report.
+
+* A confidence set that holds a very small share of the grid now shows as "< 0.01% of the grid" instead of "0% of the grid".
+
+* The outcome goal is now rounded like the estimated outcome, so a goal of 70/3 shows as 23.3333.
+
+* The inputs recap now says whether the outcome goal is to be maximized or minimized, and `lago_optimization()` stores `outcome_goal_intention` in its result.
+
+* `lago_report()` now refuses an `output_file` that does not end in `.html` or `.htm`, so it can no longer fail in pandoc or overwrite a file such as an `.Rmd`. An empty or missing `title` now uses the default title.
+
+* `lago_app()` now reads an uploaded CSV that is not UTF-8 as Windows-1252, even when a text cell starts with an accented letter or a curly quote. Before, such a file failed with an error that wrongly blamed the separator or decimal mark.
+
+* `lago_app()` now reads every row of a UTF-8 CSV in the C locale. The R code it shows for an upload now reads the file the same way in any locale.
+
+* Column names with accents in an uploaded CSV, such as one with an accented first letter, now keep their letters in any locale.
+
+* `lago_app()` now tells you to save a UTF-16 CSV as UTF-8, instead of failing with a hint about the separator and decimal mark.
+
+* When `lago_app()` starts from a result whose center weights have names, each center now keeps its own weight.
+
+* `lago_app()` now refuses a cluster column named like a column the app builds, such as center, which it would otherwise replace without a word.
+
+* The `lago_app()` check that the logit link with the normal model has no outcome of exactly 0 or 1 now only looks at the rows the model fits.
+
+* The cost designer now warns when a total cost falls across its bounds, even for a cubic on narrow bounds far from 0 or for a very small unit cost. Before, a fall made of many small steps could pass the check.
+
+* The warning below the coefficients in the cost designer is about negative marginal costs, and it now shows when the marginal cost check fails.
+
+* Dragging the cost curve past a slider's range now widens the range in proportion to the new value, so a small unit cost keeps a fine slider.
+
+* The default slider range of a cost coefficient now grows with the bounds, so a high order coefficient can bend the curve on bounds near 0. The slider step grows with the range and the value, so the arrow keys work for very large coefficients.
+
+* The cost summary in the cost designer shows small costs and narrow bounds with significant digits instead of rounding them to 0.
+
+* `visualize_cost()` now gives a clear error for a `default_cost_fxn_type` of more than one value, for zero components, and for missing or empty component names.
+
+* When an R function fails, the Python wrapper now issues the warnings R gave before the error and then raises it. The MCP server's error result now lists those warnings too.
+
+* The `budget` tool of the MCP server no longer describes arguments it does not take. Every tool now refuses an argument it does not take, instead of ignoring it.
+
+* An argument of the wrong type, a missing argument, or an unknown argument to an MCP tool now gives the same JSON error result as every other error, instead of plain text.
+
+* The Python wrapper now takes pandas arrays (such as the result of `Series.unique()` or an `Int64` array), categorical values, and dates as arguments. A date becomes the text R gives for it, so it can name a period.
+
+* A missing text value in a data frame from R is now `None` in Python. A missing value in a list argument now reaches R as `NA` of the type of the other elements.
+
+* The MCP docs now list every column of a `sensitivity` run and say that `effective_outcome_goal` of `optimize` comes only with a power goal. They also say that a NaN or Infinity in JSON reaches a tool as null, which means "not given" for an optional argument.
+
+* `lago_optimization()` caps every start of its cost search. A start that landed on a saddle point of an interaction model, which cannot reach the goal, used to run 4000 iterations, so a run could take 30 to 40 seconds. Such a run now takes about 2 seconds, with the same recommendation.
+
+* The confidence set of a continuous outcome no longer fails with "system is computationally singular" when a component sits far from 0, such as values near 100000. The variance is now computed from a QR decomposition, as `glm()` fits the model.
+
+* The default cubic cost now falls back to the linear cost, with a warning, on bounds so narrow and far from 0 that round off would swamp the cubic. Its total used to rise and fall at random there, and the recommended cost could be below the cost at either bound.
+
+* A grid search is now about twice as fast.
+
+* `get_confidence_set()` called directly refuses center weights whose length is not the number of centers of `fitted_model`, with a message that says so, and reads a number column for the center or the period as the model's factor, as `lago_optimization()` does.
+
+* An explicit `NA` period level, made with `addNA()`, can now be chosen with `time_effect_optimization_value = NA_character_`. The confidence set of a continuous outcome still cannot use such a level, and says so.
+
+* The warning about very large standard errors, a sign of separation, is now given for binary and proportion models only. For a normal model it depended on the outcome's units.
+
+* A center whose rows all have weight 0 is now warned about once.
+
+* The package now declares that it needs R 4.0.0 or later, which `lago_app()` already needed.
+
+* The warnings that the outcome goal is at or past the observed mean are now headed "In validate_inputs(...)" instead of by the whole call of `lago_optimization()`.
+
+* Named bounds, unit costs, unit cost doses, cost lists, step sizes, previous recommended interventions and center characteristic values are now matched to the components by name. They are read by name only when a name is one of the components, or when there are two or more values that all have names. Other names, such as the "95%" that `quantile()` gives one value, are ignored, and the values are matched by position. Names that do refer to the components must be exactly those components, each once. Unnamed vectors are matched by position as before.
+
+* A named `icc` pair is now matched to the arms by name, as `c(control = , treatment = )`.
+
+* An intervention component, main component, center characteristic or additional covariate given twice is now refused. So is a column used in two roles, such as the outcome as a covariate or a characteristic that is also a component. A characteristic that was also a component used to be counted twice, which gave a recommendation that missed the goal.
+
+* `lago_optimization()` now refuses an interaction column that is not the product of its components on the rows the model uses. The documentation now says that a column named like "a:b" holding the product must exist, and the error for a missing one shows how to create it. Main components must be numeric columns of the data.
+
+* Bounds that are NA, NaN or infinite are now refused clearly, and a one dimensional array, as from `tapply()`, is accepted as a vector.
+
+* Data with no row where every model variable and its weight are observed is now refused clearly before the fit.
+
+* Inf or -Inf in the outcome, a component, a characteristic or a covariate is now refused clearly.
+
+* A quasibinomial outcome must be from 0 to 1, and a continuous outcome with a logit link strictly between 0 and 1. Other values are refused clearly.
+
+* A text, factor or logical covariate or center characteristic with only one value on the usable rows is now refused clearly.
+
+* String arguments such as `outcome_name`, `link` and `default_cost_fxn_type` must be one string, and `quiet` and `include_interaction_terms` must be TRUE or FALSE. Other values are refused with a clear message.
+
+* Column names that are reserved in R, such as `..1`, and data with two columns of the same name used by the model are now refused.
+
+* Values for effects that are turned off are now ignored with a warning: `center_effects_optimization_values` without center effects, `time_effect_optimization_value` without time effects, and `center_characteristics_optimization_values` without center characteristics. `unit_cost_doses` are also ignored with a warning when a cost list or a linear cost is used.
+
+* Empty cost vectors and NA or infinite cost coefficients in `cost_list_of_vectors` are now refused.
+
+* A date-time `time_effect_optimization_value` in another time zone now names the same period.
+
+* The warnings that a bound lies inside the data now use only the rows the model is fitted on. The warning that the goal is at or past the observed mean now also fires for a minimize goal equal to the mean.
+
+* The grid search note about more than 3 components counts the main components rather than interaction terms. The message for a wrong length of `prev_recommended_interventions` names the main components.
+
+* `lago_sensitivity()` now refuses a sweep of `shrinkage_threshold`, which `lago_optimization()` does not use. It also refuses sweeps of `num_centers_in_next_stage` and `patients_per_center_in_next_stage` without a `power_goal`. These sweeps used to return identical rows.
+
+* `lago_sensitivity()` and `lago_budget()` now refuse an unnamed argument in `...` when `object` is given. Before, such an argument was silently dropped.
+
+* `lago_sensitivity()` and `lago_budget()` now explain that the data must be named as `data =` when a data frame is given as the first argument.
+
+* `lago_sensitivity()` now accepts factor and date-time (`POSIXct`) values for a `time_effect_optimization_value` sweep and matches them by label, as `lago_optimization()` does.
+
+* The printed summary of a `lago_sensitivity()` result now keeps the sweep order for period labels and dates, as the plot does. It also writes numbers without e notation.
+
+* `plot()` of a `lago_sensitivity()` result no longer draws a line, or shows a ggplot2 note, for a single point. The components plot now counts the rows it drops, not the points.
+
+* The documentation of the `effective_outcome_goal` attribute of a `lago_sensitivity()` result now says it is `NA` for a run without a power goal.
+
+* `lago_budget()` now refuses an `n_grid` that is a fraction or text, which it used to cut down to a whole number.
+
+* `lago_budget()` now decides whether the budget binds from the cost and intervention of the better goals it reached. A large outcome no longer reports a binding budget because of round off. A flat outcome near its maximum now reports a binding budget when a costlier intervention exists.
+
+* The console output and the report text now round a number in the same way as the hover read-outs of the report. A cut digit of 5 rounds up, so for example 0.10005 shows as 0.1001 everywhere.
+
+* Large numbers no longer show made up digits at the end, such as 10000000000000002 for 1e16.
+
+* The estimated outcome is now rounded like the bounds of its confidence interval, so it never shows outside the printed interval.
+
+* P-values are written in full, such as 0.00001 instead of 1e-05. A missing p-value or test statistic now shows as "not available".
+
+* A confidence set of 0.005% of the grid now shows as 0.01% and not 0%, and a set just short of the whole grid shows as "> 99.99%" and not 100%.
+
+* When the data has a 'group' column but the overall test could not be run, `print()` and `summary()` now give the reason, instead of asking for a 'group' column.
+
+* The inputs recap now shows an interaction component such as x1:x2 without backticks.
+
+* `print()` and `lago_report()` no longer fail on a result whose `outcome_goal` field was removed.
+
+* The confidence label of a `confidence_set_alpha` close to 1, such as 0.99999, now shows as 0.001% and not 0%.
+
+* A very large or very small cost coefficient now shows in e notation, such as 1e+25, and no longer with made up digits.
+
+* `lago_report()` now refuses `output_format`, `output_options`, `output_yaml`, `run_pandoc` and `runtime`, because the report is always one self-contained HTML file. It also refuses unnamed extra arguments and a `quiet` that is not TRUE or FALSE.
+
+* A report title can now hold any control character, such as a tab, an escape or a next line character. Before, most of them stopped the render with a YAML error, and the next line character showed as a space.
+
+* `lago_report()` now says when an `output_file` that ends in a slash names a folder that does not exist, or when the folder of the report is a file. A missing folder for a file path is created, as before. Its message about the file extension names both `.html` and `.htm`.
+
+* `lago_app()` now gives an uploaded file the same column names as `read.csv()`, so the shown code reads the same column when two names clash.
+
+* `lago_app()` turns uploaded column names that are not ASCII, such as names with accents, into ASCII names and lists them in step 1, so the model and the shown code work in any locale.
+
+* `lago_app()` now says when an uploaded file uses separators between the thousands, a decimal point while Comma is chosen, or a dot for a missing value.
+
+* `lago_app()` now gives a clear message for an empty file, a file with only a header row, and UTF-16 text without a byte order mark.
+
+* In `lago_app()`, "Use this outcome as the goal" now rounds the goal toward the outcome the budget reaches, so the new run reaches it.
+
+* In `lago_app()`, the budget now starts at the cost of the recommendation rounded up, so it always buys the recommendation.
+
+* In `lago_app()`, Done no longer returns a sweep or a budget search after a later run of that tab failed.
+
+* In `lago_app()`, switching to an upload with no file, or one that cannot be read, now clears the last result.
+
+* Load settings in `lago_app()` now keeps the cost coefficients. They used to be lost, so a loaded cost list became a cost of 1 per unit.
+
+* `lago_app()` now refuses a center, period, treatment arm or total column whose name is one the app builds before it reads that column.
+
+* `lago_app()` started from a result now uses the grid and confidence set steps the package used for that result, so a new run gives the same result.
+
+* `lago_app()` now checks that the next stage sizes are whole numbers, that time effects have at least two usable periods, and that each arm has an observed outcome for a power goal.
+
+* `lago_app()` started from a result or from settings now keeps the center weights exactly.
+
+* `lago_app()` now offers the ICC center column for data with one row per center, and counts only centers with patients for center level data.
+
+* `lago_app()` now accepts any power goal above 0 and below 1, the same as `lago_optimization()`.
+
+* The cost designer's linear sliders work again on narrow bounds far from 0, such as [1000, 1001]. Each cost form now has its own slider units, and switching forms keeps the readings in the right units.
+
+* The cost designer's slider ranges now follow how much each term changes the cost over the bounds, so one step of a cubic slider no longer changes the cost by far more than the whole curve spans.
+
+* The cost designer now warns when a curve is not accurate on its bounds, as happens for the cubic form on narrow bounds far from 0, and suggests the linear form. A curve that misses its dragged points is drawn in red instead of looking valid.
+
+* The cost designer's tooltips now round numbers like the report does, so ordinary costs no longer show in e notation.
+
+* A cost designer link with more than 10 components now shows a note saying why it opened the example.
+
+* On bounds below 0, the cost designer's starting cubic curve now begins at a cost of 0 instead of a negative cost.
+
+* In Python, a data frame column of `datetime.date` or `datetime` values, or of `numpy` datetimes, now reaches R as the text of each date, so it names its periods. Before, Python dates became day numbers.
+
+* In Python, a whole number column with a value too large for R's integers now reaches R as numbers instead of text.
+
+* In Python, a NaN among text or true and false values, such as a missing value from pandas, is now R's `NA` instead of an error.
+
+* In Python, a None inside a nested list now becomes `NA`. A missing value on its own (`pd.NA`, `NaT`) is R's `NA`, and `range`, `Decimal` and `Fraction` values convert to numbers. A set, a dict or another value that cannot be converted gives a clear error that names its type.
+
+* `lago.sensitivity()` now keeps the error message of each failed run when it sweeps period labels or dates.
+
+* `lago.optimize()` now returns `outcome_goal_intention` as a string instead of a list of one string.
+
+* `lago.get_confidence_set()` now says when `cost_list` or `rec_int` is missing, and its docs say that both are required.
+
+* The docs of `lago.sensitivity()` and of the MCP `sensitivity` tool now say that a cost multiplier works with `unit_costs` as well as with a cost list. The Python docs say that the `object` argument of `lago_sensitivity()` and `lago_budget()` is not supported.
+
+* The MCP tools now take a period label, such as "2024-Q2", for `time_effect_optimization_value`, and a number for `center_effects_optimization_values`.
+
+* The MCP `optimize` tool now reports `confidence_level` without float noise, so an alpha of 0.07 gives 0.93.
+
+* The MCP tools now name the weights column when it holds a value that is not a number.
+
+* The MCP server now answers a call to a tool it does not have with its usual JSON error result. The hint about NaN and Infinity in its null errors now says it applies only if the client sent one.
+
 # LAGOtrials 1.2.0
 
 * New `lago_app()` runs the whole LAGO optimization in a point and click Shiny app on your own computer, with no R code to write (#37). It covers the data (your own data frame, the bundled examples or a CSV file), the outcome and goal with the power goal, the intervention components with their bounds and costs, interaction terms, center characteristics, fixed center and time effects, and additional covariates. Each step says what is missing before a run, every setting has a short explanation, and the result shows the recommendation, the confidence set and the package's warnings. The app shows the R code that reproduces the run, and returns the last result to R when you click Done. It is reachable only from your own computer.

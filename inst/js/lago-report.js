@@ -80,12 +80,173 @@
     });
   }
 
+  // The decimal digits of a finite, nonzero number, as 15 significant digits
+  // (all a double holds without noise), with the sign and the power of 10 of
+  // the first digit, the way R's .lago_dec_digits() gets them from sprintf().
+  // It also gives the digits roundDec() rounds from, as cutDigits (17 of
+  // them) with the power of 10 cutExp: the 15 digits followed by 00 when they
+  // read back as the same double, so a typed value such as 2.30495 is rounded
+  // as 2.30495, and the 17 digits otherwise, so a value such as
+  // 404461827.45464969 is not rounded twice.
+  function decDigits(v) {
+    var a = Math.abs(v);
+    // 17 significant digits, rounded to 15 the way R's .lago_dec_digits()
+    // does: 50 in the 16th and 17th digits goes to even, more goes up
+    var s = a.toExponential(16);
+    var all = s.charAt(0) + s.slice(2, 18);
+    var exp = parseInt(s.slice(19), 10);
+    var head = all.slice(0, 15);
+    var rest = all.slice(15, 17);
+    var up = rest > "50" || (rest === "50" && +head.charAt(14) % 2 === 1);
+    var kept = +head + (up ? 1 : 0);
+    if (kept >= 1e15) {
+      kept = kept / 10;
+      exp += 1;
+    }
+    var digits = String(kept);
+    var same = Number(digits + "e" + (exp - 14)) === a;
+    return {
+      neg: v < 0,
+      digits: digits,
+      exp: exp,
+      cutDigits: same ? digits + "00" : all,
+      cutExp: same ? exp : parseInt(s.slice(19), 10)
+    };
+  }
+
+  // v rounded to n significant digits (sig true) or to n decimals (sig false),
+  // at most 15 significant digits, with a cut digit of 5 rounded up, away from
+  // 0, as R's .lago_round_dec() does. It rounds in one step from the
+  // cutDigits of decDigits(), so 404461827.45464969 gives
+  // 404461827.4546 at 4 decimals, not 404461827.4547. toFixed() and
+  // toPrecision() settle a cut digit of 5 by the binary value instead, so
+  // 0.10005 and 12.3455 would round differently from the R text of the report.
+  function roundDec(v, n, sig) {
+    v = +v;
+    if (!isFinite(v) || v === 0) {
+      return v;
+    }
+    var p = decDigits(v);
+    var keep = Math.min(sig ? n : n + p.cutExp + 1, 15);
+    var next = keep >= 0 ? +p.cutDigits.charAt(keep) : 0;
+    var kept = keep > 0 ? +p.cutDigits.slice(0, keep) : 0;
+    if (next >= 5) {
+      kept += 1;
+    }
+    var r = Number((p.neg ? "-" : "") + kept + "e" + (p.cutExp + 1 - keep));
+    // a value rounded to 0 is 0, not -0
+    return r === 0 ? 0 : r;
+  }
+
+  // Write a rounded number the way R's .lago_num_text() writes it in the
+  // report text: in full from 1e-6 up to 1e21, and in e notation such as 1e-7
+  // and 1.5e+21 outside that range, with at most 15 significant digits.
+  function numText(v) {
+    v = +v;
+    if (!isFinite(v)) {
+      return String(v);
+    }
+    if (v === 0) {
+      return "0";
+    }
+    var p = decDigits(v);
+    var d = p.digits.replace(/0+$/, "");
+    var k = d.length;
+    var e = p.exp;
+    var out;
+    if (e < -6 || e > 20) {
+      out = (k > 1 ? d.charAt(0) + "." + d.slice(1) : d) + "e" + (e >= 0 ? "+" : "-") + Math.abs(e);
+    } else if (e >= k - 1) {
+      out = d + new Array(e - k + 2).join("0");
+    } else if (e < 0) {
+      out = "0." + new Array(-e).join("0") + d;
+    } else {
+      out = d.slice(0, e + 1) + "." + d.slice(e + 1);
+    }
+    return (p.neg ? "-" : "") + out;
+  }
+
+  // A component value, rounded like R's .lago_fmt_value(): 4 decimals, or 4
+  // significant digits for values closer to 0 than 0.1 (values closer to 0
+  // than 1e-6 keep 4 decimals, so they show as 0).
+  function fmtValue(v) {
+    v = +v;
+    var a = Math.abs(v);
+    return numText(a >= 0.1 || a < 1e-6 || !isFinite(v) ? roundDec(v, 4, false) : roundDec(v, 4, true));
+  }
+
+  // An estimated outcome or a CI bound, rounded like R's
+  // .lago_fmt_interval(): 3 decimals, or 4 significant digits below 0.1.
+  function roundInterval(v) {
+    v = +v;
+    return Math.abs(v) >= 0.1 || !isFinite(v) ? roundDec(v, 3, false) : roundDec(v, 4, true);
+  }
+
+  function fmtInterval(v) {
+    return numText(roundInterval(v));
+  }
+
+  // An estimated outcome next to the goal it reached, like R's
+  // .lago_fmt_estimate(). It is rounded with fmtInterval(), but when the goal
+  // was reached (reached is true) and the rounded estimate is on the missed
+  // side of the rounded goal (below it for "maximize", above it for
+  // "minimize") while the estimate is within 1e-5 times max(1, |goal|) of the
+  // goal, it shows as the rounded goal. The optimizer meets a goal up to a
+  // small tolerance, so an estimate a hair short of a goal of 0.8125 would
+  // show as 0.812 next to a goal shown as 0.813.
+  function fmtEstimate(est, goal, intention, reached) {
+    var e = roundInterval(est);
+    if (reached === true && goal != null && isFinite(+goal) && isFinite(e) &&
+      Math.abs(+est - +goal) <= 1e-5 * Math.max(1, Math.abs(+goal))) {
+      var g = roundInterval(goal);
+      if ((intention === "maximize" && e < g) || (intention === "minimize" && e > g)) {
+        e = g;
+      }
+    }
+    return numText(e);
+  }
+
+  // A cost, rounded like R's .lago_fmt_cost(): 5 significant figures, or 2
+  // decimals from 1e4 up, so a large fixed cost does not hide the part that
+  // changes with the dose.
+  function roundCost(v) {
+    v = +v;
+    return isFinite(v) && Math.abs(v) >= 1e4 ? roundDec(v, 2, false) : roundDec(v, 5, true);
+  }
+
+  function fmtCost(v) {
+    return numText(roundCost(v));
+  }
+
+  // A cost rounded like fmtCost(), but never above a budget it fits in, like
+  // R's .lago_fmt_cost_within(). A cost just under the budget can round up
+  // past it, and it then shows one unit of its last digit lower, which is the
+  // cost rounded down to the same digits.
+  function fmtCostWithin(v, budget) {
+    v = +v;
+    var r = roundCost(v);
+    if (budget != null && isFinite(+budget) && isFinite(v) && v > 0 && v <= +budget && r > +budget) {
+      var unit = v >= 1e4 ? 0.01 : Math.pow(10, Math.floor(Math.log10(v)) - 4);
+      r = roundCost(r - unit);
+    }
+    return numText(r);
+  }
+
   var math = {
+    decDigits: decDigits,
+    roundDec: roundDec,
+    numText: numText,
+    fmtValue: fmtValue,
+    fmtInterval: fmtInterval,
+    fmtEstimate: fmtEstimate,
+    fmtCost: fmtCost,
+    fmtCostWithin: fmtCostWithin,
     costAt: costAt,
     marginalAt: marginalAt,
     sampleCurve: sampleCurve,
     sensFinitePoints: sensFinitePoints,
-    budgetFinitePoints: budgetFinitePoints
+    budgetFinitePoints: budgetFinitePoints,
+    sensTooltipLines: sensTooltipLines
   };
 
   // Export for node (unit tests). Harmless in the browser.
@@ -125,8 +286,6 @@
   var COLOR_REC = "#cc3300"; // recommended intervention (matches plot.lago)
   var COLOR_TOTAL = "#0066cc"; // total-cost curve
   var COLOR_MARGINAL = "#cc3300"; // marginal-cost curve
-
-  var fmt = d3.format(".4~g");
 
   // Create a titled, axed SVG inside `sel` and return the plot group plus the
   // scales. Shared by the confidence-set and cost-curve charts.
@@ -279,13 +438,13 @@
   // Format the shared tooltip lines for one confidence-set row.
   function csTooltipLines(comps, row) {
     var lines = comps.map(function (c) {
-      return c + ": " + fmt(row[c]);
+      return c + ": " + fmtValue(row[c]);
     });
     if (row.cost != null && isFinite(row.cost)) {
-      lines.push("cost: " + fmt(row.cost));
+      lines.push("cost: " + fmtCost(row.cost));
     }
     if (row.CI_lower_bound != null && row.CI_upper_bound != null) {
-      lines.push(level + " CI: " + fmt(row.CI_lower_bound) + " - " + fmt(row.CI_upper_bound));
+      lines.push(level + " CI: " + fmtInterval(row.CI_lower_bound) + " - " + fmtInterval(row.CI_upper_bound));
     }
     return lines;
   }
@@ -359,11 +518,11 @@
         .on("mouseover", function () {
           var lines = [
             "recommended",
-            xKey + ": " + fmt(rec[0]),
-            yKey + ": " + fmt(rec[1])
+            xKey + ": " + fmtValue(rec[0]),
+            yKey + ": " + fmtValue(rec[1])
           ];
           if (recCost != null && isFinite(recCost)) {
-            lines.push("cost: " + fmt(recCost));
+            lines.push("cost: " + fmtCost(recCost));
           }
           tip.show(lines, rx, ry);
         })
@@ -443,9 +602,9 @@
         .attr("stroke-width", 1.5)
         .style("cursor", "pointer")
         .on("mouseover", function () {
-          var lines = ["recommended", xKey + ": " + fmt(rec[0])];
+          var lines = ["recommended", xKey + ": " + fmtValue(rec[0])];
           if (recCost != null && isFinite(recCost)) {
-            lines.push("cost: " + fmt(recCost));
+            lines.push("cost: " + fmtCost(recCost));
           }
           tip.show(lines, rx, yLine);
         })
@@ -577,7 +736,7 @@
         var py = yScale(yv);
         guide.attr("x1", px).attr("x2", px);
         dot.attr("cx", px).attr("cy", py);
-        tip.show([name + ": " + fmt(xv), ylab + ": " + fmt(yv)], px, py);
+        tip.show([name + ": " + fmtValue(xv), ylab + ": " + fmtCost(yv)], px, py);
       });
   }
 
@@ -585,10 +744,13 @@
   //
   // data.parameter  : the swept parameter name, used as the x-axis label
   //                   (e.g. "outcome_goal" or "cost_multiplier").
-  // data.points     : array of { value, cost, est, status, comps }, one per
-  //                   swept value; comps is an object of component name ->
-  //                   recommended value for that run (shown in the tooltip).
+  // data.points     : array of { value, cost, est, status, shrunk, comps },
+  //                   one per swept value; comps is an object of component
+  //                   name -> recommended value for that run (shown in the
+  //                   tooltip), and shrunk is whether the run used the
+  //                   shrinking method.
   // data.components : component names, giving the tooltip a stable order.
+  // data.intention  : "maximize" or "minimize", the direction of the goal.
   //
   // Draws the recommended cost against the swept value as a line with points:
   // a cost-of-stringency curve for an outcome_goal sweep, a straight line for a
@@ -660,7 +822,7 @@
       .style("cursor", "pointer")
       .on("mouseover", function (event, d) {
         d3.select(this).attr("fill-opacity", 1).attr("r", 6.5);
-        tip.show(sensTooltipLines(comps, data.parameter, d), xScale(+d.value), yScale(+d.cost));
+        tip.show(sensTooltipLines(comps, data.parameter, d, data.intention), xScale(+d.value), yScale(+d.cost));
       })
       .on("mouseout", function () {
         d3.select(this).attr("fill-opacity", 0.7).attr("r", 5);
@@ -669,15 +831,23 @@
   }
 
   // Tooltip lines for one sensitivity point: the swept value, the cost, the
-  // estimated outcome, then each component's recommended value.
-  function sensTooltipLines(comps, param, p) {
-    var lines = [param + ": " + fmt(+p.value), "cost: " + fmt(+p.cost)];
+  // estimated outcome, then each component's recommended value. An outcome
+  // goal and the estimated outcome are rounded with fmtInterval(), as R's
+  // print() rounds them, so an estimate that meets its goal never shows
+  // below it and a goal closer to 0 than 1e-6 does not show as 0.
+  // In an outcome goal sweep the estimate of a run that reached its goal
+  // (p.shrunk false) uses fmtEstimate(), so it never shows on the missed side
+  // of the goal shown above it, for the goal direction intention.
+  function sensTooltipLines(comps, param, p, intention) {
+    var goalSweep = param === "outcome_goal";
+    var fmtParam = goalSweep ? fmtInterval : fmtValue;
+    var lines = [param + ": " + fmtParam(p.value), "cost: " + fmtCost(p.cost)];
     if (p.est != null && isFinite(+p.est)) {
-      lines.push("est. outcome: " + fmt(+p.est));
+      lines.push("est. outcome: " + (goalSweep ? fmtEstimate(p.est, p.value, intention, p.shrunk === false) : fmtInterval(p.est)));
     }
     (comps || []).forEach(function (c) {
       if (p.comps && p.comps[c] != null && isFinite(+p.comps[c])) {
-        lines.push(c + ": " + fmt(+p.comps[c]));
+        lines.push(c + ": " + fmtValue(p.comps[c]));
       }
     });
     return lines;
@@ -761,8 +931,8 @@
       .on("mouseover", function (event, d) {
         d3.select(this).attr("fill-opacity", 1).attr("r", 6.5);
         tip.show([
-          "cost: " + fmt(+d.rec_int_cost),
-          "est. outcome: " + fmt(+d.est_outcome),
+          "cost: " + fmtCostWithin(d.rec_int_cost, data.budget),
+          "est. outcome: " + fmtInterval(d.est_outcome),
           d.affordable ? "within budget" : "over budget"
         ], xScale(+d.rec_int_cost), yScale(+d.est_outcome));
       })

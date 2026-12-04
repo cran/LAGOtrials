@@ -7,97 +7,116 @@
 lago_budget(object = NULL, ..., budget, n_grid = 25L, quiet = TRUE)
 }
 \arguments{
-\item{object}{An optional `lago` result from [lago_optimization()]. When
+\item{object}{An optional \code{lago} result from \code{\link[=lago_optimization]{lago_optimization()}}. When
 supplied, the baseline optimization arguments are read from the call it
-carries, so the whole call need not be retyped, and anything in `...`
-overrides those stored values. When `NULL` (the default), the baseline
-arguments come from `...`. Passing a non-`lago` object, or a `lago` result
+carries, so the whole call need not be retyped, and anything in \code{...}
+overrides those stored values. When \code{NULL} (the default), the baseline
+arguments come from \code{...}. Passing a non-\code{lago} object, or a \code{lago} result
 from a version that did not record its call arguments, is an error.}
 
-\item{...}{The baseline [lago_optimization()] arguments (the user's own
-optimization call), forwarded unchanged to every run. `outcome_goal` is
-swept and so need not be supplied; `include_confidence_set` and `quiet` are
+\item{...}{The baseline \code{\link[=lago_optimization]{lago_optimization()}} arguments (the user's own
+optimization call), forwarded unchanged to every run. \code{outcome_goal} is
+swept and so need not be supplied; \code{include_confidence_set} and \code{quiet} are
 overridden (the confidence set is never computed during the search).}
 
 \item{budget}{A single positive, finite numeric value. The maximum total cost
-allowed, in the same units as the supplied `cost_list_of_vectors` (or
-`unit_costs`).}
+allowed, in the same units as the supplied \code{cost_list_of_vectors} (or
+\code{unit_costs}).}
 
-\item{n_grid}{A single integer (>= 2) giving how many outcome goals to try
+\item{n_grid}{A single whole number (>= 2) giving how many outcome goals to try
 across the outcome's range. Larger values give a finer, more precise answer
 at the cost of more optimization runs. A second refinement pass tries
-`n_grid` more goals strictly inside the gap at the affordability boundary,
-so the effective resolution is finer than `n_grid` alone. Default 25.}
+\code{n_grid} more goals strictly inside the gap at the affordability boundary,
+and that gap is then halved one run at a time until it is narrower than
+1/10000 of the range of the reached estimated outcomes and the cost at the
+boundary is known to within 1/10000 of the spread of the reached costs, so
+the answer does not depend much on \code{n_grid}. These tolerances are never
+looser than 1/10000 of the goal range and of the budget. Near the best
+reachable outcome, where the cost is not known until the goal gets very
+close to that outcome, the halving goes on until the gap is narrower than
+1e-9 of that range of reached outcomes.
+Default 25.}
 
-\item{quiet}{A boolean forwarded to [lago_optimization()] via
-[lago_sensitivity()]. Defaults to `TRUE` so the search is not noisy.}
+\item{quiet}{A boolean forwarded to \code{\link[=lago_optimization]{lago_optimization()}} via
+\code{\link[=lago_sensitivity]{lago_sensitivity()}}. Defaults to \code{TRUE} so the search is not noisy.}
 }
 \value{
-An object of class `"lago_budget"`, a list with:
+An object of class \code{"lago_budget"}, a list with:
 \describe{
-  \item{budget}{The supplied budget.}
-  \item{feasible}{`TRUE` if at least one reachable intervention was
-  affordable.}
-  \item{binding}{`TRUE` if the budget constrained the choice: a strictly
-  better outcome was reachable but cost more than the budget. `FALSE` if the
-  best reachable outcome was already affordable.}
-  \item{rec_int}{The recommended intervention (one value per component), or
-  `NA` when not `feasible`.}
-  \item{rec_int_cost}{Its cost (at most `budget`), or `NA`.}
-  \item{est_outcome}{Its estimated outcome, or `NA`.}
-  \item{outcome_goal}{The outcome goal that produced the recommendation
-  (equal to `est_outcome` up to the grid resolution), or `NA`.}
-  \item{frontier}{A `data.frame` of the reachable goals searched (the
-  cost/outcome tradeoff curve): `outcome_goal`, `rec_int_cost`, `est_outcome`,
-  `affordable`, `status`.}
-  \item{component_names}{The intervention component names.}
-  \item{intention}{The `outcome_goal_intention` used.}
-  \item{run_error}{The error of the first failed run when every run of a
-  sweep failed, otherwise `NULL`.}
+\item{budget}{The supplied budget.}
+\item{feasible}{\code{TRUE} if at least one reachable intervention was
+affordable.}
+\item{binding}{\code{TRUE} if the budget constrained the choice: an outcome at
+least as good, up to round off, was reachable with another intervention
+that cost more than the budget. \code{FALSE} if the best reachable outcome was
+already affordable.}
+\item{rec_int}{The recommended intervention (one value per component), or
+\code{NA} when not \code{feasible}.}
+\item{rec_int_cost}{Its cost (at most \code{budget}), or \code{NA}.}
+\item{est_outcome}{Its estimated outcome, or \code{NA}.}
+\item{outcome_goal}{The outcome goal that produced the recommendation
+(equal to \code{est_outcome} up to the grid resolution), or \code{NA}.}
+\item{frontier}{A \code{data.frame} of the reachable goals searched (the
+cost/outcome tradeoff curve): \code{outcome_goal}, \code{rec_int_cost}, \code{est_outcome},
+\code{affordable}, \code{status}.}
+\item{component_names}{The intervention component names.}
+\item{intention}{The \code{outcome_goal_intention} used.}
+\item{run_error}{The error of the first failed run when every run of a
+sweep failed, otherwise \code{NULL}.}
+\item{run_error_code}{The code of that error from \code{\link[=lago_error_codes]{lago_error_codes()}},
+\code{NA} when it was not a LAGO error, or \code{NULL} when \code{run_error} is \code{NULL}.}
 }
+The object carries the attribute \code{power_goal_used}, \code{TRUE} when the search
+had a power goal. Every run then has to reach the outcome the power goal
+implies, so the cheapest intervention named when no recommendation fits the
+budget is the cheapest one that reaches that outcome.
 }
 \description{
 Answers the reverse of the usual LAGO question. Instead of "what
 is the least costly intervention that reaches an outcome goal?"
-([lago_optimization()]), `lago_budget()` asks "given a fixed budget, what is
+(\code{\link[=lago_optimization]{lago_optimization()}}), \code{lago_budget()} asks "given a fixed budget, what is
 the best outcome I can reach, and with which intervention?".
 
 The best-outcome-within-budget intervention always lies on the same
-least-cost frontier that [lago_optimization()] traces out (for any target
+least-cost frontier that \code{\link[=lago_optimization]{lago_optimization()}} traces out (for any target
 outcome, the cheapest way to reach it is what the optimizer already finds), so
-`lago_budget()` sweeps the outcome goal across the outcome's range with
-[lago_sensitivity()], reads the recommended cost and estimated outcome at each
+\code{lago_budget()} sweeps the outcome goal across the outcome's range with
+\code{\link[=lago_sensitivity]{lago_sensitivity()}}, reads the recommended cost and estimated outcome at each
 goal, and returns the reachable goal whose recommended cost is highest without
-exceeding the budget (for `outcome_goal_intention = "maximize"`; the lowest
-reachable outcome within budget for `"minimize"`). It does not touch the
+exceeding the budget (for \code{outcome_goal_intention = "maximize"}; the lowest
+reachable outcome within budget for \code{"minimize"}). It does not touch the
 optimizer internals, so it inherits the same model, cost functions and bounds.
 }
 \details{
-The candidate outcome goals span the outcome's range: `(0, 1)` for a
+The candidate outcome goals span the outcome's range: \verb{(0, 1)} for a
 binary outcome, or the observed range of the outcome column (padded by half a
 span on each side) for a continuous one. Each goal is one
-[lago_optimization()] run with the confidence set off. A goal beyond the
+\code{\link[=lago_optimization]{lago_optimization()}} run with the confidence set off. A goal beyond the
 reachable range does not error: the optimizer's shrinking method returns a
 recommendation whose estimated outcome falls short of the goal, so such a goal
 is not counted as genuinely reached and does not become a candidate (only
 goals the recommendation actually delivers are considered). Among the reached
-goals whose recommended cost is at most `budget`, the one with the best
-estimated outcome is chosen (largest for `"maximize"`, smallest for
-`"minimize"`). Goals that tie on the estimated outcome return the same
+goals whose recommended cost is at most \code{budget}, the one with the best
+estimated outcome is chosen (largest for \code{"maximize"}, smallest for
+\code{"minimize"}). Goals that tie on the estimated outcome return the same
 intervention, and the one furthest in the improving direction is taken. The
 grid is extended in the improving direction until goals stop being reached
-or affordable, up to 30 times with a warning if that is not enough, and a
-refinement sweep is then run near the affordability boundary to tighten the
+or affordable, up to 30 times with a warning if that is not enough. When no
+reached goal is affordable, the grid is also extended in the other direction,
+towards the cheaper and worse outcomes, until a reached goal is affordable or
+the cheapest reached goal stops getting cheaper. A refinement sweep and a
+bisection are then run near the affordability boundary to tighten the
 estimate.
 
 If no reachable goal is affordable (the budget is below the cost of even the
-cheapest reachable intervention), the result has `feasible = FALSE` and `NA`
+cheapest reachable intervention), the result has \code{feasible = FALSE} and \code{NA}
 recommendation fields. If every reachable goal is affordable, the budget does
-not bind (`binding = FALSE`) and the maximum reachable outcome is returned.
-If [lago_optimization()] fails for every goal of a sweep, for example because
-the outcome model cannot be fitted, the result has `feasible = FALSE`, the
+not bind (\code{binding = FALSE}) and the maximum reachable outcome is returned.
+If \code{\link[=lago_optimization]{lago_optimization()}} fails for every goal of a sweep, for example because
+the outcome model cannot be fitted or the outcome has no finite value, the
+result has \code{feasible = FALSE}, the
 warning and the printed result give the error of the first failed run, and
-`run_error` holds it.
+\code{run_error} holds it.
 }
 \examples{
 \donttest{
@@ -134,7 +153,7 @@ lago_budget(opt, budget = 100)
 
 }
 \seealso{
-[lago_optimization()], [lago_sensitivity()]
+\code{\link[=lago_optimization]{lago_optimization()}}, \code{\link[=lago_sensitivity]{lago_sensitivity()}}
 
 Other LAGO functions:
 \code{\link[=get_confidence_set]{get_confidence_set()}},

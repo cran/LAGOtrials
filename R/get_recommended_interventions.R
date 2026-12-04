@@ -135,9 +135,13 @@ refuse_if_all_restarts_failed <- function(results,
                                           aliased_coef_names = character(0)) {
   if (all(is.na(results))) {
     if (length(aliased_coef_names) > 0) {
-      stop(rank_deficient_outcome_message(aliased_coef_names))
+      lago_abort("model_rank_deficient",
+        rank_deficient_outcome_message(aliased_coef_names),
+        argument = NULL,
+        fix = "Drop or combine the collinear predictors and fit again."
+      )
     }
-    stop(paste(
+    lago_abort("optimization_failed", paste(
       "Numerical optimization failed to find a solution.",
       "Please consider using the 'grid_search' method by",
       "setting the 'optimization_method' parameter to",
@@ -145,7 +149,10 @@ refuse_if_all_restarts_failed <- function(results,
       "'optimization_grid_search_step_size' parameter.",
       "This problem usually occurs when you have more than",
       "three intervention components."
-    ))
+    ),
+      argument = "optimization_method",
+      fix = "Set optimization_method to grid_search and give a grid step size."
+    )
   }
   invisible(NULL)
 }
@@ -190,15 +197,22 @@ refuse_if_no_grid_outcome <- function(all_outcomes,
                                      aliased_coef_names = character(0)) {
   if (anyNA(all_outcomes)) {
     if (length(aliased_coef_names) > 0) {
-      stop(rank_deficient_outcome_message(aliased_coef_names))
+      lago_abort("model_rank_deficient",
+        rank_deficient_outcome_message(aliased_coef_names),
+        argument = NULL,
+        fix = "Drop or combine the collinear predictors and fit again."
+      )
     }
-    stop(paste(
+    lago_abort("grid_outcome_missing", paste(
       "The estimated outcome could not be computed at every intervention on",
       "the grid, so none of them can be compared against the outcome goal.",
       "This means the outcome model produced a missing estimated outcome.",
       "Please check the fitted outcome model and the values supplied for the",
       "center weights, the center characteristics and the time effect."
-    ))
+    ),
+      argument = NULL,
+      fix = "Check the fitted model and the values given for the center weights, the center characteristics and the time effect."
+    )
   }
   invisible(NULL)
 }
@@ -344,6 +358,7 @@ select_restart_within_bounds <- function(restart_points,
 #' - First component: cost = 1 + 2x_1 + 3x_1^2 + 4x_1^3
 #' - Second component: cost = 4 + 6x_2
 #' - Third component: cost = 5 + 4x_3 + 3x_3^2
+#'
 #' list(c(0, 2), c(0, 6), c(0, 4)) represents:
 #' - First component: cost = 2x_1
 #' - Second component: cost = 6x_2
@@ -589,7 +604,8 @@ get_recommended_interventions <- function(
       # each grid includes its upper bound, even when the step does not divide the range
       grids <- lapply(seq_along(cost_params), function(i) {
         grid <- seq(lo[i], up[i], by = step_size[i])
-        if (up[i] - grid[length(grid)] > 1e-8 * max(1, abs(up[i]))) grid <- c(grid, up[i])
+        # the gap is judged against the step, so it does not depend on the units
+        if (up[i] - grid[length(grid)] > 1e-8 * step_size[i]) grid <- c(grid, up[i])
         grid
       })
       # create the full grid
@@ -661,9 +677,12 @@ get_recommended_interventions <- function(
         return(list(outcome = outcome, cost = cost))
       }
 
-      # apply f_combined to all grid points
+      # apply f_combined to all grid points. Rows of a matrix are read far
+      # faster than rows of a data frame, which made a large grid slow
+      new_grid_m <- as.matrix(new_grid)
+      full_grid_m <- as.matrix(full_grid)
       all_results <- mapply(
-        function(i) f_combined(new_grid[i, ], full_grid[i, ], link),
+        function(i) f_combined(new_grid_m[i, ], full_grid_m[i, ], link),
         seq_len(nrow(new_grid)),
         SIMPLIFY = FALSE # so it rerturns a list
       )
@@ -688,9 +707,12 @@ get_recommended_interventions <- function(
       # find the maximum outcome
       max_outcome <- max(all_outcomes)
 
-      if (max_outcome >= new_outcome_goal && !power_unreachable) {
+      # a goal within round off of the best outcome is reached
+      # relative to the outcome, so it does not depend on its units
+      reach_tol <- 1e-10 * max(abs(new_outcome_goal), abs(max_outcome))
+      if (max_outcome >= new_outcome_goal - reach_tol && !power_unreachable) {
         # 1) if the outcome goal is achievable
-        valid_indices <- which(all_outcomes >= new_outcome_goal)
+        valid_indices <- which(all_outcomes >= new_outcome_goal - reach_tol)
         best_index <- valid_indices[which.min(all_costs[valid_indices])]
 
         est_rec_int <- as.numeric(full_grid[best_index, ])
@@ -711,7 +733,8 @@ get_recommended_interventions <- function(
           center_cha_coeff_vec = center_cha_coeff_vec,
           center_cha = center_cha,
           link = link,
-          stage_1_intervention = shrink_to_int_values
+          stage_1_intervention = shrink_to_int_values,
+          best_point = as.numeric(full_grid[which.max(all_outcomes), ])
         )
 
         shrinking_method_used <- TRUE
@@ -828,11 +851,16 @@ get_recommended_interventions <- function(
         start_points <- lo + quantile_points[i] * (up - lo)
         result <- tryCatch(
           {
+            # capped as the scaled start below is: a linear objective on a box
+            # can make one start wander until the default 4000 iterations,
+            # 66 thousand evaluations under OpenBLAS, while the others finish
+            # in a few dozen and the corners are tried as well
             NlcOptim::solnl(
               X = start_points,
               objfun = obj_fun_for_max_outcome,
               lb = lo,
-              ub = up
+              ub = up,
+              maxIter = 100
             )
           },
           error = function(e) {
@@ -931,10 +959,32 @@ get_recommended_interventions <- function(
       cost_obj_fun_scaled <- function(x) cost_obj_fun(x) / cost_scale
 
       # 1) if the max achievable outcome is larger than the new outcome goal
-      if (max_achievable_outcome >= new_outcome_goal && !power_unreachable) {
+      # a goal within round off of the best outcome is reached. The tolerance
+      # is relative to the outcome, so it does not depend on its units.
+      if (max_achievable_outcome >= new_outcome_goal -
+        1e-10 * max(abs(new_outcome_goal), abs(max_achievable_outcome)) &&
+        !power_unreachable) {
         # If the goal is achievable, get the recommended intervention that
         # minimizes the total cost function
 
+        # The constraint is handed to solnl() on the scale of the outcome, as
+        # the objective is on the scale of the cost: solnl()'s tolerances are
+        # absolute, so an outcome in very large or very small units would
+        # otherwise stop it at a costlier point.
+        # the goal's own size, so the tolerance is never looser than the one
+        # lago_budget() counts a goal as reached within
+        # A goal tiny next to the outcomes, such as 1e-200, would make the
+        # scaled constraint overflow, so the scale is at least 1e-10 of the
+        # best outcome, as the reach check above counts round off.
+        outcome_scale <- max(abs(new_outcome_goal), 1e-10 * abs(max_achievable_outcome))
+        if (!is.finite(outcome_scale) || outcome_scale <= 0) {
+          outcome_scale <- 1
+        }
+        # A goal within round off above the best outcome counts as reached, but
+        # no point meets it, so solnl() would run every restart to its last
+        # iteration. The constraint asks for the best outcome instead, which
+        # meets the goal within that round off.
+        target_goal <- min(new_outcome_goal, max_achievable_outcome)
         # a vector of constraint equations
         # (see helper doc of NlcOptim package for details)
         constraint_fun <- function(x) {
@@ -949,7 +999,7 @@ get_recommended_interventions <- function(
 
           f <- rbind(
             f,
-            new_outcome_goal -
+            target_goal -
               get_outcome(
                 center_weights_for_outcome_goal,
                 all_center_lvl_effects,
@@ -961,13 +1011,13 @@ get_recommended_interventions <- function(
               )
           )
 
-          return(list(ceq = NULL, c = f))
+          return(list(ceq = NULL, c = f / outcome_scale))
         }
 
         cost_results <- numeric(length(quantile_points))
         # solnl() can return a point short of the goal without an error. The
-        # tolerance is the one lago_budget() counts a goal as reached within.
-        goal_tol <- 1e-6 * max(1, abs(new_outcome_goal))
+        # tolerance is relative to the outcome, as the constraint is.
+        goal_tol <- 1e-6
         reaches_goal <- function(x, tol = goal_tol) constraint_fun(x)$c <= tol
         solve_cost <- function(start_points, ...) {
           tryCatch(
@@ -985,7 +1035,11 @@ get_recommended_interventions <- function(
 
         for (i in seq_along(quantile_points)) {
           start_points <- lo + quantile_points[i] * (up - lo)
-          result <- solve_cost(start_points)
+          # capped, as every other start is: a start that lands on a saddle
+          # which cannot reach the goal would otherwise run all 4000 of
+          # solnl()'s default iterations, about 10 seconds, while the off
+          # diagonal starts below find the answer at once
+          result <- solve_cost(start_points, maxIter = 200)
 
           if (!is.null(result) && all(is.finite(result$par))) {
             # result$fn is the NORMALIZED objective; record the true cost so the
@@ -1011,7 +1065,7 @@ get_recommended_interventions <- function(
         # no diagonal restart reached the goal.
         best_cost <- suppressWarnings(min(cost_results, na.rm = TRUE))
         extra_starts <- c(off_diagonal_starts(lo, up), list(max_point))
-        strict_tol <- 1e-8 * max(1, abs(new_outcome_goal))
+        strict_tol <- 1e-8
         for (start in extra_starts) {
           result <- solve_cost(start, maxIter = 100)
           if (is.null(result) || any(!is.finite(result$par))) next
@@ -1019,7 +1073,7 @@ get_recommended_interventions <- function(
           # a cheaper start not yet at the goal is finished with full iterations
           if (is.finite(best_cost) && !reaches_goal(x, strict_tol) &&
             cost_obj_fun(x) < best_cost) {
-            polished <- solve_cost(x)
+            polished <- solve_cost(x, maxIter = 500)
             if (!is.null(polished) && all(is.finite(polished$par))) x <- pmin(pmax(polished$par, lo), up)
           }
           if (!reaches_goal(x)) next
@@ -1036,17 +1090,29 @@ get_recommended_interventions <- function(
         }
         # solnl()'s tolerances are absolute in x, so a component in large units
         # can stop early. A last start from the best point, solved in each
-        # component's share of its range, is kept by the same rules.
-        if (is.finite(best_cost)) {
-          span <- ifelse(up > lo, up - lo, 1)
-          to_x <- function(t) lo + t * span
+        # component's share of its range, is kept by the same rules. Its cost
+        # is measured from the cost at the lower bounds, in units of the cost
+        # the best point adds to it: cost(upper bound) can be far larger than
+        # the cost of the answer, when one component has a wide range, and
+        # solnl() then reads the cost as flat and stops at once.
+        # It is repeated while it gives a cheaper point, up to three times, as
+        # solnl() can again stop a little short of the cheapest point.
+        span <- ifelse(up > lo, up - lo, 1)
+        to_x <- function(t) lo + t * span
+        base_cost <- cost_obj_fun(lo)
+        # no rounds when no restart reached the goal
+        for (polish_round in seq_len(3 * is.finite(best_cost))) {
+          improved <- FALSE
           best_point <- results_int_components[, which(cost_results == best_cost)[1]]
+          local_scale <- abs(best_cost - base_cost)
+          if (!is.finite(local_scale) || local_scale <= 0) local_scale <- abs(best_cost)
+          if (!is.finite(local_scale) || local_scale <= 0) local_scale <- 1
           scaled <- tryCatch(
             NlcOptim::solnl(
               X = (best_point - lo) / span,
-              objfun = function(t) cost_obj_fun_scaled(to_x(t)),
+              objfun = function(t) (cost_obj_fun(to_x(t)) - base_cost) / local_scale,
               confun = function(t) constraint_fun(to_x(t)),
-              lb = rep(0, length(lo)), ub = (up - lo) / span
+              lb = rep(0, length(lo)), ub = (up - lo) / span, maxIter = 200
             ),
             error = function(e) NULL
           )
@@ -1059,8 +1125,10 @@ get_recommended_interventions <- function(
               results_int_components <- cbind(results_int_components, x)
               cost_results <- c(cost_results, cost)
               best_cost <- cost
+              improved <- TRUE
             }
           }
+          if (!improved) break
         }
         if (!is.finite(best_cost)) {
           results_int_components <- cbind(results_int_components, max_point)
@@ -1086,7 +1154,8 @@ get_recommended_interventions <- function(
         )
         rec_int_cost <- selected$rec_int_cost
 
-        est_rec_int <- selected$int_components
+        # unnamed, as a one-component matrix column can carry the name of a start point
+        est_rec_int <- unname(selected$int_components)
 
         est_reachable_outcome <- get_est_reachable_outcome(
           x = est_rec_int,
@@ -1117,7 +1186,8 @@ get_recommended_interventions <- function(
           center_cha_coeff_vec = center_cha_coeff_vec,
           center_cha = center_cha,
           link = link,
-          stage_1_intervention = shrink_to_int_values
+          stage_1_intervention = shrink_to_int_values,
+          best_point = max_point
         )
         shrinking_method_used <- TRUE
         # a power goal no outcome can meet needs an unbounded coefficient, so it

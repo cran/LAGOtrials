@@ -7,17 +7,20 @@
 \method{print}{lago_budget}(x, ...)
 }
 \arguments{
-\item{x}{A `"lago_budget"` object from [lago_budget()].}
+\item{x}{A \code{"lago_budget"} object from \code{\link[=lago_budget]{lago_budget()}}.}
 
 \item{...}{Ignored.}
 }
 \value{
-`x`, invisibly.
+\code{x}, invisibly.
 }
 \description{
 Prints a short header with the budget and whether it binds, then
-the recommended intervention, its cost and estimated outcome (or a note that
-no intervention fits the budget).
+the recommended intervention, its cost and estimated outcome. When no
+intervention fits the budget, it prints a note that gives the cost of the
+cheapest reachable intervention instead, or with a power goal the cost of
+the cheapest intervention that reaches the outcome the power goal implies.
+The estimated outcome is rounded as \code{\link[=print.lago]{print.lago()}} rounds it.
 }
 \examples{
 \donttest{

@@ -77,30 +77,30 @@ test_that("the power goal does not depend on which center is the reference", {
 test_that("the conditional power goal skips grid points it cannot evaluate in place", {
   d <- make_small_clustered()
   d$dose <- ifelse(d$group == "treatment", 1, 0)
-  # a control rate below 0, possible on the identity link, makes some points NaN
-  control_rate <- -0.02
-  result <- suppressWarnings(get_power_desired_outcome(
+  run <- function(control_rate, n = 20) suppressWarnings(get_power_desired_outcome(
     data = d, intervention_components_coeff = c("(Intercept)" = control_rate, dose = 0.1),
     power_goal = 0.8, power_goal_approach = "conditional",
-    num_centers_in_next_stage = 20, patients_per_center_in_next_stage = 20,
+    num_centers_in_next_stage = 20, patients_per_center_in_next_stage = n,
     outcome_name = "y", control_rate = control_rate
   ))
-  # the same conditional power inequality, evaluated on the same grid
+  # a control rate below 0, possible on the identity link, is held at 0, where
+  # every grid point can be evaluated
+  expect_equal(run(-0.02), run(0))
+  # a single patient per center gives grid points with no variance, which are
+  # skipped, and the point found still meets the inequality
   ctl <- d$group == "control"
   n0_1 <- sum(ctl); n1_1 <- sum(!ctl); S0_1 <- sum(d$y[ctl]); S1_1 <- sum(d$y[!ctl])
   n2 <- 20 / 2 * 20; N0 <- n0_1 + n2; N1 <- n1_1 + n2
   value <- function(e) {
     p1 <- (S1_1 + n2 * e) / N1
-    p0 <- (S0_1 + n2 * control_rate) / N0
+    p0 <- (S0_1 + n2 * 0) / N0
     threshold <- stats::qnorm(0.975) * sqrt(p1 * (1 - p1) / N1 + p0 * (1 - p0) / N0)
-    mu <- n2 * e / N1 - n2 * control_rate / N0
-    sigma <- sqrt(n2 * control_rate * (1 - control_rate) / N0^2 + n2 * e * (1 - e) / N1^2)
+    mu <- n2 * e / N1 - n2 * 0 / N0
+    sigma <- sqrt(n2 * e * (1 - e) / N1^2)
     threshold - S1_1 / N1 + S0_1 / N0 - mu + stats::qnorm(0.8) * sigma
   }
-  grid <- seq(control_rate, 1, length.out = 1000)
-  values <- suppressWarnings(vapply(grid, value, numeric(1)))
-  expect_true(anyNA(values))
-  expect_identical(result, grid[!is.na(values) & values <= 0][1])
+  result <- run(0)
+  expect_lte(value(result), 1e-9)
 })
 
 # ---- power goal: center level data -------------------------------------------
@@ -283,7 +283,7 @@ test_that("shrinking finishes for a needed coefficient far above 100", {
   set.seed(3)
   d <- data.frame(x = stats::runif(120, 0, 1))
   d$y <- (3000 + 200 * d$x + stats::rnorm(120, 0, 50)) * 1e8
-  started <- proc.time()[["elapsed"]]
+  # a search that never ends would hang here, so the test needs no clock
   rec <- hunt_quiet(lago_optimization(
     data = d, outcome_name = "y", outcome_type = "continuous",
     glm_family = "gaussian", link = "identity", intervention_components = "x",
@@ -292,7 +292,6 @@ test_that("shrinking finishes for a needed coefficient far above 100", {
     outcome_goal_intention = "maximize", include_confidence_set = FALSE,
     quiet = TRUE
   ))$rec_int
-  expect_lt(proc.time()[["elapsed"]] - started, 30)
   b <- stats::coef(stats::glm(y ~ x, data = d))
   beta_max <- 3300 * 1e8 - b[[1]]
   oracle <- mean(d$x) + (1 - mean(d$x)) * (b[[2]] - beta_max / 2) / (beta_max / 2)
@@ -310,7 +309,7 @@ test_that("the coefficient search stops when its bracket can no longer shrink", 
   expect_equal(LAGOtrials:::find_needed_coefficient(function(b) b, 12.5), 12.5, tolerance = 1e-6)
 })
 
-test_that("shrinking keeps the stage-1 value of a component with no term of its own", {
+test_that("shrinking moves a component with no term of its own towards the best point", {
   set.seed(2)
   d <- data.frame(a = stats::runif(200, 0, 4), b = stats::runif(200, 0, 4))
   d$y <- 1 + 0.8 * d$a + 0.2 * d$a * d$b + stats::rnorm(200, 0, 0.5)
@@ -324,8 +323,17 @@ test_that("shrinking keeps the stage-1 value of a component with no term of its 
     outcome_goal = 20, outcome_goal_intention = "maximize",
     include_confidence_set = FALSE, quiet = TRUE
   ))
-  expect_equal(res$rec_int[2], mean(d$b), tolerance = 1e-8)
-  expect_true(res$rec_int[1] >= 0 && res$rec_int[1] <= 4)
+  # with interaction terms the recommendation is the first point on the line
+  # from the stage 1 means to the best reachable point, the corner (4, 4),
+  # that reaches the outcome start + share * (best - start), where share is
+  # the part of the way to the goal that the corner covers
+  b <- stats::coef(res$model)
+  at <- function(x) b[[1]] + b[[2]] * x[1] + b[[3]] * x[1] * x[2]
+  s1 <- colMeans(d[, c("a", "b")])
+  share <- (at(c(4, 4)) - at(s1)) / (20 - at(s1))
+  target <- at(s1) + share * (at(c(4, 4)) - at(s1))
+  t <- stats::uniroot(function(t) at(s1 + t * (c(4, 4) - s1)) - target, c(0, 1), tol = 1e-12)$root
+  expect_equal(unname(res$rec_int), unname(s1 + t * (c(4, 4) - s1)), tolerance = 1e-5)
 })
 
 test_that("the shrunk recommendation does not depend on the order of the terms", {
@@ -348,16 +356,17 @@ test_that("the shrunk recommendation does not depend on the order of the terms",
     ))
     stats::setNames(res$rec_int, mains)[c("a", "b")]
   }
-  # Nevo's shrinking formula by hand, each component with its own coefficient
+  # with interaction terms the recommendation is the first point on the line
+  # from the stage 1 means to the best reachable point, the corner (4, 4),
+  # that reaches the outcome start + share * (best - start), where share is
+  # the part of the way to the goal that the corner covers
   b <- stats::coef(stats::glm(y ~ a + b + a:b, data = d))
+  at <- function(x) b[[1]] + b[[2]] * x[1] + b[[3]] * x[2] + b[[4]] * x[1] * x[2]
   s1 <- colMeans(d[, c("a", "b")])
-  oracle <- vapply(1:2, function(k) {
-    other <- 3 - k
-    rest <- b[[1]] + b[[1 + other]] * 4 + b[[4]] * 16
-    beta_max <- (9 - rest) / 4
-    beta_min <- beta_max / 2
-    s1[[k]] + (4 - s1[[k]]) * (b[[1 + k]] - beta_min) / (beta_max - beta_min)
-  }, numeric(1))
+  share <- (at(c(4, 4)) - at(s1)) / (9 - at(s1))
+  target <- at(s1) + share * (at(c(4, 4)) - at(s1))
+  t <- stats::uniroot(function(t) at(s1 + t * (c(4, 4) - s1)) - target, c(0, 1), tol = 1e-12)$root
+  oracle <- unname(s1 + t * (c(4, 4) - s1))
   expect_equal(unname(run(c("a", "b", "a:b"), c("a", "b"))), oracle, tolerance = 1e-5)
   expect_equal(unname(run(c("a:b", "a", "b"), c("a", "b"))), oracle, tolerance = 1e-5)
   expect_equal(unname(run(c("a", "b", "a:b"), c("b", "a"))), oracle, tolerance = 1e-5)

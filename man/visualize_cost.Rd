@@ -47,9 +47,12 @@ cost function type (linear or cubic), and the lower and upper bounds. A
 linear (2 coefficients) and cubic (a degree-4 total cost, 5 coefficients)
 forms, resetting each to that form's initial coefficients.
 The user can adjust the coefficients using sliders and reset them to their
-initial values. Each slider has a default range scaled to its coefficient's
-magnitude (derived from the unit costs and bounds), and the user can set a
-custom range for any slider using its "Range min" / "Range max" inputs.
+initial values. Each slider has a default range scaled to how much its term
+changes the cost over the bounds (derived from the unit costs and bounds),
+and the user can set a custom range for any slider using its "Range min" /
+"Range max" inputs. On narrow bounds far from 0 the terms of the cubic form
+nearly cancel, so its curve cannot be drawn or shaped accurately there. The
+app then shows a warning, and the linear form is the better choice.
 The total cost curve can also be reshaped directly: it carries a draggable
 handle at each of several points along the curve, and dragging one refits the
 cost function through the new set of points and updates the sliders.
@@ -58,6 +61,13 @@ The user can copy the final coefficient list for use in the optimization
 function lago_optimization().
 }
 \details{
+The unit costs and the bounds are matched to the components as in
+\code{lago_optimization()}. An unnamed vector is matched by position. A
+named one is matched by name when a name is one of the components, or when
+it has two or more values that all have names. Its names must then be the
+component names, each once. Other names are ignored and the values are
+matched by position.
+
 When the app is closed with the "Return list to R & close" button,
 the coefficient list is also stored in the \code{lago_cost_list} option
 (overwriting any existing value) and a message reports this, so the list is
@@ -79,7 +89,7 @@ visualize_cost(
 }
 }
 \seealso{
-[lago_optimization()]
+\code{\link[=lago_optimization]{lago_optimization()}}
 
 Other LAGO functions:
 \code{\link[=get_confidence_set]{get_confidence_set()}},

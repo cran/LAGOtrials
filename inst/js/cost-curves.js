@@ -11,8 +11,9 @@
 // sliders on release.
 //
 // The file is split into two parts:
-//   1. Pure math (costAt / marginalAt / sampleCurve / validate / dragScale /
-//      anchorXs / solveVandermonde). These have no
+//   1. Pure math (costAt / marginalAt / sampleCurve / shiftCoefs / validate /
+//      dragScale / anchorXs / solveVandermonde / formatSig / fmtValue /
+//      fmtCost). These have no
 //      dependency on the DOM, d3, or Shiny and are exported for node so the
 //      curve math can be unit-tested independently (tests/js/test-cost-math.js).
 //   2. Browser rendering + Shiny wiring, only run when d3 and Shiny exist.
@@ -60,40 +61,113 @@
     return pts;
   }
 
-  // Validity check, mirroring the server-side conditions in visualize_cost.R:
-  //   - total cost must be non-decreasing (diff >= -1e-10),
-  //   - marginal cost must be non-negative (>= -1e-10),
-  //   - total cost must be non-negative (>= -1e-10), matching the server's
-  //     is_positive_valid / negative_cost_warning condition.
-  // Returns {nonDecreasing, positiveMarginal, nonNegativeTotal}. The server
+  // Re-expand sum_k coef[k] x^k in t = (x - lb) / (ub - lb), which runs from 0
+  // to 1 over the bounds, mirroring .shift_coefs() in visualize_cost.R. Far
+  // from 0 the terms coef[k] x^k are large and nearly cancel, so evaluating in
+  // x loses most of the digits, while in t the terms are about as large as the
+  // cost. err[j] bounds the round-off in d[j]: a few units of the machine
+  // epsilon times the sum of the sizes of the terms that make up d[j].
+  var ROUNDOFF = 8 * 2.220446049250313e-16;
+  function choose(k, j) {
+    var r = 1;
+    for (var i = 1; i <= j; i++) {
+      r = r * (k - j + i) / i;
+    }
+    return r;
+  }
+  function shiftCoefs(coefs, lb, ub) {
+    var n = coefs.length;
+    var span = ub - lb;
+    var lbPow = [1];
+    var spanPow = [1];
+    for (var p = 1; p < n; p++) {
+      lbPow.push(lbPow[p - 1] * lb);
+      spanPow.push(spanPow[p - 1] * span);
+    }
+    var d = [];
+    var err = [];
+    for (var j = 0; j < n; j++) {
+      var sum = 0;
+      var abs = 0;
+      for (var k = j; k < n; k++) {
+        var term = choose(k, j) * coefs[k] * lbPow[k - j];
+        sum += term;
+        abs += Math.abs(term);
+      }
+      d.push(sum * spanPow[j]);
+      err.push(ROUNDOFF * abs * spanPow[j]);
+    }
+    return { d: d, err: err };
+  }
+
+  // Validity check, mirroring the server-side .cost_validity() in
+  // visualize_cost.R:
+  //   - total cost must never fall below its highest value so far,
+  //   - marginal cost must be non-negative,
+  //   - total cost must be non-negative,
+  //   - the round-off in the coefficients and the evaluation must be at most
+  //     0.1% of the rise of the curve (accurate). On narrow bounds far from 0
+  //     the terms of a cubic nearly cancel, and a curve fitted through dragged
+  //     points can then miss its points by more than it rises.
+  // The curve is evaluated in the form of shiftCoefs(), and each check allows
+  // only the round-off of that evaluation, so a fall that adds up over many
+  // small steps, or a fall of a small cost, is still caught.
+  // Returns {nonDecreasing, positiveMarginal, nonNegativeTotal, accurate}. The server
   // keeps using a 2000-point check for its authoritative text warnings; this
   // cheaper check drives the SVG colour cue only.
   function validate(coefs, lb, ub, n) {
     n = n || 500;
-    var tol = -1e-10;
+    var sh = shiftCoefs(coefs, lb, ub);
+    var d = sh.d;
+    var m = d.length;
+    var coefErr = 0;
+    var evalErr = 0;
+    var margErr = 0;
+    for (var j = 1; j < m; j++) {
+      coefErr += sh.err[j];
+      evalErr += ROUNDOFF * Math.abs(d[j]);
+      margErr += j * sh.err[j] + ROUNDOFF * j * Math.abs(d[j]);
+    }
+    var totalErr = sh.err[0] + ROUNDOFF * Math.abs(d[0]) + coefErr + evalErr;
     var nonDecreasing = true;
     var positiveMarginal = true;
     var nonNegativeTotal = true;
-    var prev = costAt(coefs, lb);
-    var step = (ub - lb) / (n - 1);
+    var highest = -Infinity;
+    var lowTotal = Infinity;
+    var highTotal = -Infinity;
+    var level = 0;
     for (var i = 0; i < n; i++) {
-      var x = i === n - 1 ? ub : lb + i * step;
-      var c = costAt(coefs, x);
-      if (c - prev < tol) {
+      var t = i === n - 1 ? 1 : i / (n - 1);
+      // the rise above the value at lb (Horner in t without d[0]), and the
+      // derivative in t, which is the marginal cost times (ub - lb)
+      var rise = 0;
+      var marg = 0;
+      for (var k = m - 1; k >= 1; k--) {
+        rise = (rise + d[k]) * t;
+        marg = marg * t + k * d[k];
+      }
+      highest = Math.max(highest, rise);
+      if (rise < highest - (coefErr + 2 * evalErr)) {
         nonDecreasing = false;
       }
-      prev = c;
-      if (marginalAt(coefs, x) < tol) {
+      if (marg < -margErr) {
         positiveMarginal = false;
       }
-      if (c < tol) {
+      if (d[0] + rise < -totalErr) {
         nonNegativeTotal = false;
       }
+      lowTotal = Math.min(lowTotal, d[0] + rise);
+      highTotal = Math.max(highTotal, d[0] + rise);
+      level = Math.max(level, Math.abs(d[0] + rise));
     }
+    // the size the round-off is measured against: the rise of the curve, or a
+    // millionth of its level for a flat curve
+    var size = Math.max(highTotal - lowTotal, 1e-6 * level);
     return {
       nonDecreasing: nonDecreasing,
       positiveMarginal: positiveMarginal,
-      nonNegativeTotal: nonNegativeTotal
+      nonNegativeTotal: nonNegativeTotal,
+      accurate: totalErr <= 1e-3 * size
     };
   }
 
@@ -139,22 +213,33 @@
   }
 
   // Solve for the polynomial coefficients c[0..n-1] (in the same ascending-power
-  // order as costAt) whose curve passes through the points (xs[i], ys[i]). This
-  // is the Vandermonde system V c = y with V[i][k] = xs[i]^k, solved by Gaussian
-  // elimination with partial pivoting. It is the inverse of costAt: dragging an
-  // anchor to a new y and re-solving reshapes the curve to pass through the new
-  // point while holding the other anchors fixed. Returns null if the system is
+  // order as costAt) whose curve passes through the points (xs[i], ys[i]). It is
+  // the inverse of costAt: dragging an anchor to a new y and re-solving reshapes
+  // the curve to pass through the new point while holding the other anchors
+  // fixed. The x values are first mapped to t = (x - mid) / half in [-1, 1], so
+  // the system is well scaled for any bounds (very narrow bounds near 0 made the
+  // raw powers of x tiny, and every solve failed). The system V d = y with
+  // V[i][k] = t[i]^k is solved by Gaussian elimination with partial pivoting,
+  // and d is then expanded back into powers of x. Returns null if the system is
   // singular (e.g. duplicated x) or the result is non-finite.
   function solveVandermonde(xs, ys) {
     var n = xs.length;
+    var lo = Math.min.apply(null, xs);
+    var hi = Math.max.apply(null, xs);
+    var mid = (lo + hi) / 2;
+    var half = (hi - lo) / 2;
+    if (!(half > 0)) {
+      half = 1;
+    }
     // augmented matrix [V | y]
     var m = [];
     for (var i = 0; i < n; i++) {
       var row = [];
-      var xp = 1;
+      var tp = 1;
+      var t = (xs[i] - mid) / half;
       for (var k = 0; k < n; k++) {
-        row.push(xp);
-        xp *= xs[i];
+        row.push(tp);
+        tp *= t;
       }
       row.push(ys[i]);
       m.push(row);
@@ -167,6 +252,7 @@
           piv = r;
         }
       }
+      // the entries are at most 1 in size, so this threshold is relative
       if (Math.abs(m[piv][col]) < 1e-12) {
         return null;
       }
@@ -184,23 +270,170 @@
         }
       }
     }
-    var coefs = [];
+    var d = [];
     for (var i2 = 0; i2 < n; i2++) {
-      var v = m[i2][n] / m[i2][i2];
-      if (!isFinite(v)) {
+      d.push(m[i2][n] / m[i2][i2]);
+    }
+    // expand sum_k d[k] ((x - mid) / half)^k into powers of x, using
+    // ((x - mid) / half)^k = sum_j choose(k, j) x^j (-mid)^(k - j) / half^k
+    var coefs = [];
+    for (var j = 0; j < n; j++) {
+      coefs.push(0);
+    }
+    for (var k2 = 0; k2 < n; k2++) {
+      var scale = d[k2] / Math.pow(half, k2);
+      var binom = 1;
+      for (var j2 = 0; j2 <= k2; j2++) {
+        // binom is choose(k2, j2)
+        coefs[j2] += scale * binom * Math.pow(-mid, k2 - j2);
+        binom = binom * (k2 - j2) / (j2 + 1);
+      }
+    }
+    for (var i3 = 0; i3 < n; i3++) {
+      if (!isFinite(coefs[i3])) {
         return null;
       }
-      coefs.push(v);
     }
     return coefs;
   }
 
+  // A number for a chart label, to 4 significant digits, so a small unit cost
+  // such as 0.001 does not read as 0.00.
+  function formatSig(v) {
+    if (!isFinite(v)) {
+      return String(v);
+    }
+    return String(+v.toPrecision(4));
+  }
+
+  // The number formatters of the report, copied from lago-report.js so the
+  // designer rounds as the report and the R text do. A test checks that the
+  // two copies agree.
+  // The decimal digits of a finite, nonzero number, as 15 significant digits
+  // (all a double holds without noise), with the sign and the power of 10 of
+  // the first digit, the way R's .lago_dec_digits() gets them from sprintf().
+  // It also gives the digits roundDec() rounds from, as cutDigits (17 of
+  // them) with the power of 10 cutExp: the 15 digits followed by 00 when they
+  // read back as the same double, so a typed value such as 2.30495 is rounded
+  // as 2.30495, and the 17 digits otherwise, so a value such as
+  // 404461827.45464969 is not rounded twice.
+  function decDigits(v) {
+    var a = Math.abs(v);
+    // 17 significant digits, rounded to 15 the way R's .lago_dec_digits()
+    // does: 50 in the 16th and 17th digits goes to even, more goes up
+    var s = a.toExponential(16);
+    var all = s.charAt(0) + s.slice(2, 18);
+    var exp = parseInt(s.slice(19), 10);
+    var head = all.slice(0, 15);
+    var rest = all.slice(15, 17);
+    var up = rest > "50" || (rest === "50" && +head.charAt(14) % 2 === 1);
+    var kept = +head + (up ? 1 : 0);
+    if (kept >= 1e15) {
+      kept = kept / 10;
+      exp += 1;
+    }
+    var digits = String(kept);
+    var same = Number(digits + "e" + (exp - 14)) === a;
+    return {
+      neg: v < 0,
+      digits: digits,
+      exp: exp,
+      cutDigits: same ? digits + "00" : all,
+      cutExp: same ? exp : parseInt(s.slice(19), 10)
+    };
+  }
+
+  // v rounded to n significant digits (sig true) or to n decimals (sig false),
+  // at most 15 significant digits, with a cut digit of 5 rounded up, away from
+  // 0, as R's .lago_round_dec() does. It rounds in one step from the
+  // cutDigits of decDigits(), so 404461827.45464969 gives
+  // 404461827.4546 at 4 decimals, not 404461827.4547. toFixed() and
+  // toPrecision() settle a cut digit of 5 by the binary value instead, so
+  // 0.10005 and 12.3455 would round differently from the R text of the report.
+  function roundDec(v, n, sig) {
+    v = +v;
+    if (!isFinite(v) || v === 0) {
+      return v;
+    }
+    var p = decDigits(v);
+    var keep = Math.min(sig ? n : n + p.cutExp + 1, 15);
+    var next = keep >= 0 ? +p.cutDigits.charAt(keep) : 0;
+    var kept = keep > 0 ? +p.cutDigits.slice(0, keep) : 0;
+    if (next >= 5) {
+      kept += 1;
+    }
+    var r = Number((p.neg ? "-" : "") + kept + "e" + (p.cutExp + 1 - keep));
+    // a value rounded to 0 is 0, not -0
+    return r === 0 ? 0 : r;
+  }
+
+  // Write a rounded number the way R's .lago_num_text() writes it in the
+  // report text: in full from 1e-6 up to 1e21, and in e notation such as 1e-7
+  // and 1.5e+21 outside that range, with at most 15 significant digits.
+  function numText(v) {
+    v = +v;
+    if (!isFinite(v)) {
+      return String(v);
+    }
+    if (v === 0) {
+      return "0";
+    }
+    var p = decDigits(v);
+    var d = p.digits.replace(/0+$/, "");
+    var k = d.length;
+    var e = p.exp;
+    var out;
+    if (e < -6 || e > 20) {
+      out = (k > 1 ? d.charAt(0) + "." + d.slice(1) : d) + "e" + (e >= 0 ? "+" : "-") + Math.abs(e);
+    } else if (e >= k - 1) {
+      out = d + new Array(e - k + 2).join("0");
+    } else if (e < 0) {
+      out = "0." + new Array(-e).join("0") + d;
+    } else {
+      out = d.slice(0, e + 1) + "." + d.slice(e + 1);
+    }
+    return (p.neg ? "-" : "") + out;
+  }
+
+  // A component value, rounded like R's .lago_fmt_value(): 4 decimals, or 4
+  // significant digits for values closer to 0 than 0.1 (values closer to 0
+  // than 1e-6 keep 4 decimals, so they show as 0).
+  function fmtValue(v) {
+    v = +v;
+    var a = Math.abs(v);
+    return numText(a >= 0.1 || a < 1e-6 || !isFinite(v) ? roundDec(v, 4, false) : roundDec(v, 4, true));
+  }
+
+  // A cost, rounded like R's .lago_fmt_cost(): 5 significant figures, or 2
+  // decimals from 1e4 up, so a large fixed cost does not hide the part that
+  // changes with the dose.
+  function roundCost(v) {
+    v = +v;
+    return isFinite(v) && Math.abs(v) >= 1e4 ? roundDec(v, 2, false) : roundDec(v, 5, true);
+  }
+
+  function fmtCost(v) {
+    return numText(roundCost(v));
+  }
+
   // A slider reports its value rounded to its step. The exact value the server
   // set is used while the slider sits within half a step of it, as the server
-  // reads it, so a small high order coefficient is not drawn as 0.
+  // reads it, so a small high order coefficient is not drawn as 0. A reading
+  // exactly half a step away is a tie the slider may round either way, and
+  // round-off can put it a hair past half a step, so the test allows a small
+  // relative slack, as the server's .within_half_step() does.
+  // The server sends the stale reading with 16 significant digits, so it can
+  // differ from the slider's reading in the last digit. Two readings are the
+  // same when they agree to a relative tolerance of 1e-12.
+  function sameReading(value, stale) {
+    return stale !== undefined && (value === stale ||
+      Math.abs(value - stale) <= 1e-12 * Math.max(Math.abs(value), Math.abs(stale)));
+  }
+
   function preferExact(value, exact) {
     if (exact && isFinite(value) &&
-      (Math.abs(value - exact.value) <= exact.step / 2 || value === exact.stale)) {
+      (Math.abs(value - exact.value) <= exact.step / 2 * (1 + 1e-9) ||
+        sameReading(value, exact.stale))) {
       return exact.value;
     }
     return value;
@@ -209,7 +442,7 @@
   // a slider reading through its exact value. The stale reading after a range
   // edit lasts until the slider reports anything else.
   function readThroughExact(value, exact) {
-    if (exact && isFinite(value) && exact.stale !== undefined && value !== exact.stale) {
+    if (exact && isFinite(value) && exact.stale !== undefined && !sameReading(value, exact.stale)) {
       exact.stale = undefined;
     }
     return preferExact(value, exact);
@@ -219,12 +452,17 @@
     costAt: costAt,
     marginalAt: marginalAt,
     sampleCurve: sampleCurve,
+    shiftCoefs: shiftCoefs,
     validate: validate,
     dragScale: dragScale,
     anchorXs: anchorXs,
     solveVandermonde: solveVandermonde,
+    formatSig: formatSig,
+    fmtValue: fmtValue,
+    fmtCost: fmtCost,
     preferExact: preferExact,
-    readThroughExact: readThroughExact
+    readThroughExact: readThroughExact,
+    sameReading: sameReading
   };
 
   // Export for node (unit tests). Harmless in the browser.
@@ -251,6 +489,15 @@
     return readThroughExact(value, exactCoefs[id]);
   }
   Shiny.addCustomMessageHandler("lago-exact-coef", function (m) {
+    // a new scale for the slider, as when a form switch shows the row in
+    // another unit. It is set before the slider is read again, so the slider's
+    // old reading is read in the new unit, as the server reads it.
+    if (m.scale !== null && m.scale !== undefined) {
+      var el = document.getElementById(m.id);
+      if (el) {
+        el.setAttribute("data-lago-scale", m.scale);
+      }
+    }
     if (m.value === null || m.value === undefined) {
       delete exactCoefs[m.id];
     } else {
@@ -276,23 +523,23 @@
   var COLOR_MARGINAL = "#cc3300";
   var COLOR_INVALID = "#dc3545";
 
-  var fmt = d3.format(".4~g");
-
   // Read a coefficient value straight from its slider's DOM, preferring the
   // ionRangeSlider result (the authoritative live value) and falling back to
   // the input's value attribute (correct before ionRangeSlider initialises).
+  // The slider shows the coefficient times its row's scale (data-lago-scale).
   function readSlider(id) {
     var el = document.getElementById(id);
     if (!el) {
       return NaN;
     }
+    var scale = +el.getAttribute("data-lago-scale") || 1;
     if ($) {
       var irs = $(el).data("ionRangeSlider");
       if (irs && irs.result && isFinite(+irs.result.from)) {
-        return readExact(id, +irs.result.from);
+        return readExact(id, +irs.result.from / scale);
       }
     }
-    return readExact(id, parseFloat(el.value));
+    return readExact(id, parseFloat(el.value) / scale);
   }
 
   // Gather a container's configuration from its data-* attributes and the
@@ -300,12 +547,16 @@
   function readConfig(container) {
     var comp = +container.getAttribute("data-component");
     var ncoef = +container.getAttribute("data-ncoef");
+    // the namespace prefix of the slider and drag ids, empty in the stand alone
+    // app and the module id inside lago_app()
+    var ns = container.getAttribute("data-ns") || "";
     var coefs = [];
     for (var i = 0; i < ncoef; i++) {
-      coefs.push(readSlider("coef_" + comp + "_" + i));
+      coefs.push(readSlider(ns + "coef_" + comp + "_" + i));
     }
     return {
       comp: comp,
+      ns: ns,
       ncoef: ncoef,
       lb: +container.getAttribute("data-lb"),
       ub: +container.getAttribute("data-ub"),
@@ -471,12 +722,12 @@
           .append("tspan")
           .attr("x", 6)
           .attr("dy", 0)
-          .text(opts.xlab + ": " + fmt(xv));
+          .text(opts.xlab + ": " + fmtValue(xv));
         tipText
           .append("tspan")
           .attr("x", 6)
           .attr("dy", 14)
-          .text(opts.ylab + ": " + fmt(yv));
+          .text(opts.ylab + ": " + fmtCost(yv));
         var bb = tipText.node().getBBox();
         tipRect.attr("width", bb.width + 12).attr("height", bb.height + 8);
       });
@@ -509,9 +760,9 @@
       lb: cfg.lb,
       ub: cfg.ub,
       color: COLOR_TOTAL,
-      // tint invalid when the total cost decreases OR dips below zero, so the
-      // SVG cue matches the server's plot_warning + negative_cost_warning.
-      invalid: !v.nonDecreasing || !v.nonNegativeTotal,
+      // tint invalid when the total cost decreases, dips below zero, or is not
+      // accurate, so the SVG cue matches the server's warnings.
+      invalid: !v.nonDecreasing || !v.nonNegativeTotal || !v.accurate,
       title: "Total Cost Function - " + cfg.name,
       xlab: cfg.name,
       ylab: "Total Cost",
@@ -553,7 +804,7 @@
       .attr("y", uy - 4)
       .attr("text-anchor", "end")
       .style("font-size", "11px")
-      .text("Unit Cost: " + cfg.unitCost.toFixed(2));
+      .text("Unit Cost: " + formatSig(cfg.unitCost));
   }
 
   // Attach draggable handles to the total-cost curve so the user can RESHAPE it,
@@ -616,13 +867,14 @@
           var pts = sampleCurve(working, cfg.lb, cfg.ub, 200, costAt);
           chart.path.datum(pts).attr("d", chart.lineGen);
           // recolor live to match the post-release cue: red when the reshape
-          // makes the total cost decrease or go negative (same condition
-          // baseChart uses for the total chart), instead of staying blue until
-          // the drag ends.
+          // makes the total cost decrease, go negative or miss its points
+          // (same condition baseChart uses for the total chart), instead of
+          // staying blue until the drag ends.
           var v = validate(working, cfg.lb, cfg.ub, 500);
           chart.path.attr(
             "stroke",
-            !v.nonDecreasing || !v.nonNegativeTotal ? COLOR_INVALID : COLOR_TOTAL
+            !v.nonDecreasing || !v.nonNegativeTotal || !v.accurate ?
+              COLOR_INVALID : COLOR_TOTAL
           );
           handle.attr("cy", yScale(ys[idx]));
         })
@@ -636,7 +888,7 @@
           // A plain click (no drag) leaves reshaped false and writes nothing.
           if (reshaped) {
             Shiny.setInputValue(
-              "dragged_coefs_" + cfg.comp,
+              cfg.ns + "dragged_coefs_" + cfg.comp,
               { coefs: working, nonce: Date.now() },
               { priority: "event" }
             );
@@ -669,6 +921,7 @@
       }
       container._bound = true;
       var comp = container.getAttribute("data-component");
+      var ns = container.getAttribute("data-ns") || "";
       // Bind every rendered slider row (data-maxncoef), not just the current
       // form's data-ncoef, so sliders a Linear/Cubic form switch reveals also
       // trigger a client-side redraw. Falls back to data-ncoef if maxncoef is
@@ -677,7 +930,7 @@
         +container.getAttribute("data-maxncoef") ||
         +container.getAttribute("data-ncoef");
       for (var i = 0; i < ncoef; i++) {
-        var id = "coef_" + comp + "_" + i;
+        var id = ns + "coef_" + comp + "_" + i;
         var el = document.getElementById(id);
         if (!el) {
           continue;
@@ -700,7 +953,44 @@
     });
   }
 
+  // ionRangeSlider fakes a click at the handle when its track gets the focus,
+  // which moves the value by a pixel's worth of the range when a keyboard user
+  // only tabs through. Focus now only makes the slider the one the arrow keys
+  // move, which is what the fake click was for, and leaves its value alone.
+  function keepValueOnFocus() {
+    if (!$ || !$.fn || !$.fn.ionRangeSlider) {
+      return;
+    }
+    $("input.js-range-slider").each(function () {
+      var inst = $(this).data("ionRangeSlider");
+      if (!inst) {
+        return;
+      }
+      var proto = Object.getPrototypeOf(inst);
+      if (proto && !proto._lagoFocusPatched) {
+        proto.pointerFocus = function () {
+          // what the fake click set up for the arrow keys: this slider, its
+          // single handle, and the pointer at the handle's center
+          this.current_plugin = this.plugin_count;
+          if (this.options.type === "single" && this.coords) {
+            this.target = "single";
+            this.coords.p_gap = this.coords.p_handle / 2;
+            this.coords.p_pointer = this.coords.p_single_fake + this.coords.p_gap;
+          }
+        };
+        proto._lagoFocusPatched = true;
+      }
+      // a slider made before the patch bound the old handler, so rebind it.
+      // A slider made or rebuilt later binds the patched one itself.
+      if (inst.$cache && inst.$cache.line) {
+        var ev = "focus.irs_" + inst.plugin_count;
+        inst.$cache.line.off(ev).on(ev, inst.pointerFocus.bind(inst));
+      }
+    });
+  }
+
   function init() {
+    keepValueOnFocus();
     bindSliders();
     drawAll();
   }
@@ -708,7 +998,9 @@
   // Redraw hook for the server: the Linear/Cubic form toggle updates each
   // container's data-ncoef and then calls this to repaint the curves with the
   // new coefficient count.
-  global.LAGOCostCurves = { redraw: drawAll };
+  // init binds the sliders of curves added after the page loaded, such as the
+  // cost designer that lago_app() opens in a dialog, and draws them.
+  global.LAGOCostCurves = { redraw: drawAll, init: init };
 
   // Draw once the client is connected (sliders exist by then). Also redraw when
   // a nav tab is shown (an inactive tab may have laid out at an odd size) and on
@@ -717,6 +1009,10 @@
   if ($) {
     $(document).on("shown.bs.tab", function () {
       setTimeout(drawAll, 30);
+    });
+    // a dialog lays out its content only once it is shown
+    $(document).on("shown.bs.modal", function () {
+      setTimeout(init, 30);
     });
   }
   global.addEventListener("resize", function () {

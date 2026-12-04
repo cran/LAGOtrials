@@ -85,7 +85,7 @@ outcome_model_fitting <- function(
     if (length(in_data) >= 2) next
     # whether the other variables still have no usable row once this term is out
     rest <- if (unusable) frame_without(term)
-    stop(paste0(
+    lago_abort("effect_levels_too_few", paste0(
       effects_need(term),
       if (length(in_data) == 0) {
         paste0(
@@ -104,7 +104,10 @@ outcome_model_fitting <- function(
       } else {
         ""
       }
-    ))
+    ),
+      argument = "data",
+      fix = "Give the data at least two centers or periods with usable rows, or turn off that fixed effect."
+    )
   }
   if (unusable) {
     # an effect can be turned off instead when that leaves a fit the checks below pass
@@ -116,10 +119,13 @@ outcome_model_fitting <- function(
         logical(1)
       ))
     }, effects)
-    stop(paste0(
+    lago_abort("no_usable_rows", paste0(
       no_usable_row, ", so the outcome model cannot be fitted. Fill in the ",
       "missing values", paste0(vapply(helps, turn_off, ""), collapse = ""), "."
-    ))
+    ),
+      argument = "data",
+      fix = "Fill in the missing values, so at least some rows have every model variable observed."
+    )
   }
   # the levels glm() would code, so a true NA kept by na.pass is not a level
   for (term in if (is.null(frame)) character(0) else effects) {
@@ -129,7 +135,7 @@ outcome_model_fitting <- function(
     if (length(used) >= 2 && !is.null(weighted)) {
       kept <- levels(droplevels(as.factor(frame[[term]])[which(weighted > 0)]))
       if (length(kept) < 2) {
-        stop(paste0(
+        lago_abort("effect_levels_too_few", paste0(
           effects_need(term), " with a row that has a positive glm weight ",
           "(center_sample_size for center level data), but ",
           if (length(kept) == 0) {
@@ -141,20 +147,42 @@ outcome_model_fitting <- function(
             )
           },
           " a positive weight."
-        ))
+        ),
+          argument = "data",
+          fix = "Give the data at least two centers or periods with usable rows, or turn off that fixed effect."
+        )
       }
     }
     if (length(used) >= 2) next
-    stop(paste0(
+    lago_abort("effect_levels_too_few", paste0(
       effects_need(term), " with a row the outcome model can use (one with ",
       "every model variable and its glm weight, which is center_sample_size ",
       "for center level data, observed), but only the ", term, " '", used,
       "' has one. Fill in the missing values", turn_off(term), "."
-    ))
+    ),
+      argument = "data",
+      fix = "Give the data at least two centers or periods with usable rows, or turn off that fixed effect."
+    )
+  }
+  # with no positive weight at all there is nothing to fit
+  if (!is.null(weights) && !any(weights > 0, na.rm = TRUE)) {
+    lago_abort("weights_all_zero", paste(
+      "No row has a positive glm weight",
+      if (input_data_structure == "center_level") "(center_sample_size)," else "('weights'),",
+      "so the outcome model cannot be fitted. Give at least some rows a weight",
+      "above 0."
+    ),
+      argument = if (input_data_structure == "center_level") "data" else "weights",
+      fix = "Give at least some rows a weight above 0."
+    )
   }
   # A center or period whose usable rows all have zero weight has a dummy glm()
   # cannot estimate. Its rows add nothing to the fit, so they are left out as rows
   # with a missing weight are, and the center is left out of the average.
+  # Under a global na.action of na.fail or na.pass a missing weight would stop
+  # the fit, so there the rows are taken out of the data instead.
+  zero_weight_levels <- list()
+  drop_rows <- global_na_action_name() %in% c("na.fail", "na.pass")
   if (!is.null(weights) && !is.null(frame)) {
     for (term in effects) {
       # judged on the rows glm() keeps, as the check above is
@@ -163,7 +191,14 @@ outcome_model_fitting <- function(
       positive <- tapply(kept_weights > 0, kept, any)
       empty <- names(positive)[!positive %in% TRUE]
       if (length(empty) == 0) next
-      weights[as.character(data[[term]]) %in% empty] <- NA
+      in_empty <- as.character(data[[term]]) %in% empty
+      if (drop_rows) {
+        data <- data[!in_empty, , drop = FALSE]
+        weights <- weights[!in_empty]
+      } else {
+        weights[in_empty] <- NA
+      }
+      zero_weight_levels[[term]] <- empty
       warning(paste0(
         "The ", term, "(s) ", paste0("'", empty, "'", collapse = ", "),
         " have no usable row with a positive glm weight (center_sample_size for ",
@@ -193,13 +228,36 @@ outcome_model_fitting <- function(
   # they can be surfaced as fit diagnostics instead of being swallowed. The
   # fit still proceeds; glm warnings are not fatal.
   fit_warnings <- character(0)
+  binomial_family <- family_object$family %in% c("binomial", "quasibinomial")
+  # an identity link on a binomial family needs every fitted probability
+  # inside 0 to 1, which glm() may fail to keep
+  identity_binomial_hint <- if (binomial_family && family_object$link == "identity") {
+    paste0(
+      "\nWith the identity link, glm() needs fitted probabilities between 0 ",
+      "and 1 at every row, and it found no fit that keeps them there on these ",
+      "data. Use the logit link, or narrow the data to rows where the model ",
+      "stays inside 0 to 1."
+    )
+  }
   model <- withCallingHandlers(
     tryCatch(
       {
         fit_glm(formula, contrasts = effect_contrasts)
       },
       error = function(e) {
-        stop(paste("Error occurred during model fitting step:\n", e))
+        # glm() fails this way when it cannot keep the fitted probabilities
+        # inside 0 to 1
+        hint <- if (grepl(
+          "no valid set of coefficients|cannot correct step size",
+          conditionMessage(e)
+        )) {
+          identity_binomial_hint
+        }
+        lago_abort("model_fit_failed",
+          paste0("Error occurred during model fitting step:\n ", e, hint),
+          argument = NULL,
+          fix = "Check the input data and the model settings named in the message."
+        )
       }
     ),
     warning = function(w) {
@@ -213,10 +271,28 @@ outcome_model_fitting <- function(
 
   # if model did not converge, stop the function
   if (!model$converged) {
-    stop(paste(
-      "Model did not converge. Please check",
-      "your input data and model specifications."
-    ))
+    lago_abort("model_not_converged", paste0(
+      "Model did not converge. Please check ",
+      "your input data and model specifications.",
+      # glm() always warns when it does not converge
+      "\nglm() gave the following warning(s):\n",
+      paste0("  - ", unique(fit_warnings), collapse = "\n"),
+      if (!is.null(identity_binomial_hint)) {
+        identity_binomial_hint
+      } else if (binomial_family) {
+        paste0(
+          "\nWith a binomial or quasibinomial family this is most likely ",
+          "separation: some values of the predictors, or of a combination of ",
+          "them, give only 0s or only 1s, so a coefficient has no finite ",
+          "estimate. Look at the outcome against each intervention component, ",
+          "center and period, and drop or merge the ones whose rows all have ",
+          "the same outcome, or collect more data."
+        )
+      }
+    ),
+      argument = NULL,
+      fix = "Check the input data and the model settings, and drop or merge the groups that give only one outcome."
+    )
   }
 
   # Record the actual model formula in the fitted model's call. glm() captured
@@ -229,6 +305,8 @@ outcome_model_fitting <- function(
   model$call$formula <- formula
   # Name the weights rather than print every value.
   model$call$weights <- quote(weights)
+  # the centers and periods left out above, which were already warned about
+  attr(model, "lago_zero_weight_levels") <- zero_weight_levels
   # Record the fitted coding, or none when every predictor is numeric.
   model$call$contrasts <- effect_contrasts
 
@@ -281,7 +359,11 @@ outcome_model_fitting <- function(
   optimizer_coefs <- all_coefs[optimizer_coef_names]
   aliased_coef_names <- names(optimizer_coefs)[is.na(optimizer_coefs)]
   if (length(aliased_coef_names) > 0) {
-    stop(rank_deficient_outcome_message(aliased_coef_names))
+    lago_abort("model_rank_deficient",
+      rank_deficient_outcome_message(aliased_coef_names),
+      argument = NULL,
+      fix = "Drop or combine the collinear predictors and fit again."
+    )
   }
 
   # an aliased ADDITIONAL COVARIATE is not fatal -- the optimizer never reads
@@ -393,7 +475,11 @@ diagnose_model_fit <- function(model,
   #    coefficient is large), and a large SE-to-estimate ratio alone can occur
   #    for a legitimately near-null coefficient with an ordinary SE. Requiring
   #    both avoids flagging those healthy fits.
-  large_se <- is.finite(std_errors) & is.finite(estimates) &
+  #    Separation is a property of a binary or proportion model. For a normal
+  #    model the size of a standard error depends on the outcome's units, so
+  #    the fixed 1e3 would flag a healthy fit in dollars, and it is skipped.
+  binary_family <- isTRUE(model$family$family %in% c("binomial", "quasibinomial"))
+  large_se <- binary_family & is.finite(std_errors) & is.finite(estimates) &
     std_errors > 1e3 &
     std_errors > 100 * abs(estimates)
   if (any(large_se)) {
@@ -449,7 +535,7 @@ refuse_duplicate_coef_names <- function(model) {
   }
   mapping <- term_coef_names(model)
   columns <- names(Filter(function(coefs) any(coefs %in% duplicated_names), mapping))
-  stop(paste0(
+  lago_abort("coef_names_duplicated", paste0(
     "The outcome model gives more than one coefficient the ",
     if (length(duplicated_names) == 1) "name " else "names ",
     paste(duplicated_names, collapse = ", "),
@@ -464,34 +550,48 @@ refuse_duplicate_coef_names <- function(model) {
     "when a column has both a level labeled with the text NA and an explicit NA ",
     "level (as from addNA()), or when a column name is another column's name ",
     "followed by one of its levels. Rename one of those levels or columns."
-  ))
+  ),
+    argument = "data",
+    fix = "Rename the level or column whose coefficient name repeats."
+  )
+}
+
+# The name of the global na.action option, such as "na.omit", or "" when it
+# is a function other than na.pass and na.fail.
+global_na_action_name <- function() {
+  action <- getOption("na.action")
+  if (is.character(action) && length(action) == 1) {
+    action
+  } else if (identical(action, stats::na.pass)) {
+    "na.pass"
+  } else if (identical(action, stats::na.fail)) {
+    "na.fail"
+  } else {
+    ""
+  }
 }
 
 # Refuse a global na.action of na.pass or na.fail when a model row has a
 # missing value. glm() fails on such a row with an error that does not name
 # the option, while na.omit and na.exclude drop it.
 refuse_unusable_na_action <- function(frame) {
-  action <- getOption("na.action")
-  name <- if (is.character(action) && length(action) == 1) {
-    action
-  } else if (identical(action, stats::na.pass)) {
-    "na.pass"
-  } else if (identical(action, stats::na.fail)) {
-    "na.fail"
-  }
-  if (is.null(name) || !name %in% c("na.pass", "na.fail")) {
+  name <- global_na_action_name()
+  if (!name %in% c("na.pass", "na.fail")) {
     return(invisible(NULL))
   }
   n_missing <- sum(!stats::complete.cases(frame))
   if (n_missing == 0) {
     return(invisible(NULL))
   }
-  stop(paste0(
+  lago_abort("na_action_unusable", paste0(
     "The global option na.action is ", name, ", but ", n_missing,
     if (n_missing == 1) " row has" else " rows have", " a missing value in a ",
     "model variable or its glm weight. The outcome model needs ",
     if (n_missing == 1) "that row" else "those rows",
     " dropped, so set options(na.action = \"na.omit\") or ",
     "options(na.action = \"na.exclude\"), or fill in the missing values."
-  ))
+  ),
+    argument = NULL,
+    fix = "Set options(na.action = \"na.omit\"), or fill in the missing values."
+  )
 }

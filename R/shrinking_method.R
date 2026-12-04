@@ -15,7 +15,8 @@ shrinking_method <- function(
     center_cha_coeff_vec,
     center_cha,
     link,
-    stage_1_intervention) {
+    stage_1_intervention,
+    best_point = NULL) {
   n_components <- ifelse(
     include_interaction_terms,
     length(main_components),
@@ -79,6 +80,52 @@ shrinking_method <- function(
     ))
   }
 
+  # With interaction terms the effect of each component depends on the others,
+  # so the formula below, which reads one component at a time, can send them
+  # to a corner where they cancel. The recommendation then moves from the
+  # stage 1 intervention towards the best reachable point. The share of the
+  # way to the goal that point covers sets an outcome target between the stage
+  # 1 outcome and the best one: the best outcome when the goal is just out of
+  # reach, and less the further the goal is. The recommendation is the first
+  # point on the line from the stage 1 intervention to the best point that
+  # reaches the target. The outcome along that line need not rise steadily,
+  # since interactions make it a polynomial, so the target is taken in outcome
+  # and not as a share of the distance. The result is never below the stage 1
+  # outcome, and it is continuous at the best reachable outcome.
+  if (include_interaction_terms && !is.null(best_point)) {
+    outcome_at <- function(x) {
+      get_outcome(
+        center_weights_for_outcome_goal, all_center_lvl_effects, beta,
+        create_interaction_vector(x), center_cha_coeff_vec, center_cha, link
+      )
+    }
+    best <- outcome_at(best_point)
+    start <- outcome_at(stage_1_intervention)
+    share <- if (is.finite(best) && is.finite(start) && best > start) {
+      min(1, max(0, (best - start) / (outcome_goal - start)))
+    } else {
+      0
+    }
+    if (share <= 0) {
+      return(stage_1_intervention)
+    }
+    target <- start + share * (best - start)
+    along <- function(t) stage_1_intervention + t * (best_point - stage_1_intervention)
+    reaches <- function(t) isTRUE(outcome_at(along(t)) >= target)
+    # the first of 200 steps that reaches the target, then bisection inside
+    # that step. The best point itself reaches it, and the stage 1
+    # intervention does not, since the target is above its outcome.
+    ts <- seq(0, 1, length.out = 201)
+    hit <- max(2, min(c(which(vapply(ts, reaches, logical(1))), length(ts))))
+    lo_t <- ts[hit - 1]
+    hi_t <- ts[hit]
+    for (i in seq_len(50)) {
+      mid <- (lo_t + hi_t) / 2
+      if (reaches(mid)) hi_t <- mid else lo_t <- mid
+    }
+    return(along(hi_t))
+  }
+
   # Main optimization loop
   for (c in 1:n_components) {
     # with a coefficient of 0 the shrinking formula keeps the stage-1 value
@@ -91,6 +138,7 @@ shrinking_method <- function(
       lo[other_indices],
       up[other_indices]
     )
+    slope_now <- beta_vec[c]
 
     # Fix X at upper boundary
     X_fixed <- up[c]
@@ -131,10 +179,10 @@ shrinking_method <- function(
     # direction: an inverted bracket is refused the same way whichever
     # direction produced it.
     beta_min <- beta_max / 2
-    if (beta_max - beta_min <= 0 || beta_vec[c] <= beta_min) {
+    if (beta_max - beta_min <= 0 || slope_now <= beta_min) {
       # at or below the bottom of the bracket, or no usable bracket at all
       recommended_values[c] <- stage_1_intervention[c]
-    } else if (beta_vec[c] >= beta_max) {
+    } else if (slope_now >= beta_max) {
       # at or above the top of the bracket. The interpolation's value at
       # beta_max is up[c], and extrapolating past it would recommend more of
       # the component than the upper bound allows.
@@ -142,7 +190,7 @@ shrinking_method <- function(
     } else {
       slope <- (up[c] - stage_1_intervention[c]) / (beta_max - beta_min)
       recommended_values[c] <- stage_1_intervention[c] +
-        slope * (beta_vec[c] - beta_min)
+        slope * (slope_now - beta_min)
     }
   }
 

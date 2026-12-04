@@ -7,17 +7,25 @@
 \method{print}{lago_sensitivity}(x, ...)
 }
 \arguments{
-\item{x}{A `"lago_sensitivity"` object from [lago_sensitivity()].}
+\item{x}{A \code{"lago_sensitivity"} object from \code{\link[=lago_sensitivity]{lago_sensitivity()}}.}
 
 \item{...}{Ignored.}
 }
 \value{
-`x`, invisibly.
+\code{x}, invisibly.
 }
 \description{
 Prints a short header naming the varied parameter, the number
-of runs and how many failed, then the sensitivity `data.frame`, then a
-one-line summary of how `rec_int_cost` ranges over the sweep.
+of runs and how many failed, then the sensitivity \code{data.frame}, then a
+one-line summary of how \code{rec_int_cost} ranges over the sweep, from the
+smallest to the largest value, or from the first to the last value of a
+sweep of period labels or dates. The table and the summary round the numbers
+to 7 significant digits and write them out without e notation, except a
+number below 1e-6 or of 1e21 or more in size. The estimated outcome of a run
+that reached its goal is rounded as \code{\link[=print.lago]{print.lago()}} rounds it, so a goal of
+0.75 met by an estimate of 0.7499995 shows as 0.75. When the goal of some
+runs could not be reached, so the shrinking method gave their
+recommendation, a line after the table lists their values.
 }
 \examples{
 \donttest{
